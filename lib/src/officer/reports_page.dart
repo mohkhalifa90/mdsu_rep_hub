@@ -114,6 +114,42 @@ class _ReportsPageState extends State<ReportsPage> {
     }
   }
 
+  /// Tap a name: the report opens right away in a window (hours, notes, approve / return / paid)
+  Future<void> _openDetail(ReportRow r) async {
+    setState(() => _sel = r);
+    String? action;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 980, maxHeight: 760),
+          child: Stack(children: [
+            SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 16),
+              child: _ReportDetail(
+                key: ValueKey(r.userId),
+                row: r,
+                data: widget.data,
+                onReview: (row, a) async {
+                  action = a; // close the window, then do it
+                  Navigator.pop(ctx);
+                },
+              ),
+            ),
+            Positioned(
+              right: 8,
+              top: 8,
+              child: IconButton(
+                  tooltip: 'Close', icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+            ),
+          ]),
+        ),
+      ),
+    );
+    if (action != null && mounted) await _review(r, action!);
+  }
+
   Future<void> _review(ReportRow r, String action) async {
     if (action == 'paid_message') return _paidMessage(r); // only the message again
     String? comment;
@@ -279,7 +315,7 @@ class _ReportsPageState extends State<ReportsPage> {
                   for (final r in shown)
                     DataRow(
                       selected: _sel?.userId == r.userId,
-                      onSelectChanged: (_) => setState(() => _sel = r),
+                      onSelectChanged: (_) => _openDetail(r),
                       cells: [
                         DataCell(Text(r.fullName)),
                         DataCell(Row(mainAxisSize: MainAxisSize.min, children: [
@@ -301,7 +337,6 @@ class _ReportsPageState extends State<ReportsPage> {
               ),
             ),
           ),
-          if (_sel != null) _ReportDetail(key: ValueKey(_sel!.userId), row: _sel!, data: widget.data, onReview: _review),
         ]);
       },
     );

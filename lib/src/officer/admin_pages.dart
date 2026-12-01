@@ -254,7 +254,7 @@ class _RepsPageState extends State<RepsPage> {
                             p.isMember ? Colors.green.shade700 : Colors.red.shade700),
                         StatusChip(p.quizPassed ? 'Quiz passed' : 'Quiz not passed',
                             p.quizPassed ? Colors.green.shade700 : Colors.orange.shade800),
-                        if (p.createdAt != null) StatusChip('Account since ${fmtDate(p.createdAt!)}', Colors.blueGrey),
+                        if (p.createdAt != null) StatusChip('Joined ${fmtDateY(p.createdAt!)}', Colors.blueGrey),
                       ]),
                       if (seats.isNotEmpty) ...[
                         const SizedBox(height: 10),
