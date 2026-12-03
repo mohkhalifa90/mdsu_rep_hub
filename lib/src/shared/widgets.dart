@@ -163,6 +163,13 @@ void deleteWithUndo(BuildContext context, String message, Future<void> Function(
     duration: const Duration(seconds: 5),
     action: SnackBarAction(label: 'Undo', onPressed: () {}),
   ));
+  // Newer Flutter keeps a bar with an action open until it is closed by hand, so the delete
+  // never happened (refresh showed the item again). Close it ourselves after 5 seconds.
+  Future.delayed(const Duration(seconds: 5), () {
+    try {
+      bar.close();
+    } catch (_) {/* already closed */}
+  });
   bar.closed.then((reason) {
     if (reason == SnackBarClosedReason.action) {
       restore?.call();
