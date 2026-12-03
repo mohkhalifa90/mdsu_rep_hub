@@ -487,7 +487,7 @@ class _TutoringBoardState extends State<TutoringBoard> {
                   final officer = widget.me.isOfficer;
                   return RefreshIndicator(
                     onRefresh: () async => _reload(),
-                    child: CenteredList(maxWidth: 1100, children: [
+                    child: CenteredList(maxWidth: 860, children: [
                       Text('Students helping students: offer help in a course you are good at, or ask for help. '
                           'MDSU only hosts this board and is not responsible for the tutoring itself.',
                           style: t.textTheme.bodySmall),
@@ -569,17 +569,8 @@ class _TutoringBoardState extends State<TutoringBoard> {
                             onAction: () => _write(names))
                       else if (shown.isEmpty)
                         const EmptyState('Nothing here', icon: Icons.search_off),
-                      // two columns on wide screens
-                      LayoutBuilder(builder: (context, c) {
-                        final two = c.maxWidth > 860;
-                        final w = two ? (c.maxWidth - 12) / 2 : c.maxWidth;
-                        return Wrap(spacing: 12, runSpacing: 0, children: [
-                          for (final p in shown)
-                            SizedBox(
-                                width: w,
-                                child: _post(p, names, comments.where((x) => x.itemId == p.id).toList(), reactions)),
-                        ]);
-                      }),
+                      // one column, newest first – easy to read top to bottom
+                      for (final p in shown) _post(p, names, comments.where((x) => x.itemId == p.id).toList(), reactions),
                       const SizedBox(height: 80),
                     ]),
                   );
