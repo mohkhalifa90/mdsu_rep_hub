@@ -715,6 +715,13 @@ insert into t select '31b new follow-up counted for the officer', (public.my_bad
 select public.mark_seen('followups');
 insert into t select '31c opening the page clears it', (public.my_badges()->>'followups')::int = 0;
 
+-- 32. Tutoring post marked solved by its writer
+select from pg_temp.as_user('Ahmed Saleh');
+insert into public.tutoring_posts (id, kind, course) values ('00000000-0000-0000-0000-00000000d0e1', 'request', 'Statistics');
+update public.tutoring_posts set solved_at = now() where id = '00000000-0000-0000-0000-00000000d0e1';
+insert into t select '32 writer marks a tutoring post solved',
+  (select solved_at is not null from public.tutoring_posts where id = '00000000-0000-0000-0000-00000000d0e1');
+
 reset role;
 \echo
 select case when passed is true then 'PASS' else 'FAIL' end as result, name from t order by name;

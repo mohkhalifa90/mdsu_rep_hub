@@ -324,44 +324,73 @@ class _TutoringBoardState extends State<TutoringBoard> {
     }
   }
 
+  String _filter = 'open'; // open | offer | request | noreply | solved | hidden | all
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  /// A request nobody has answered for 3 days or more
+  bool _stale(TutoringPost p, int comments) =>
+      p.kind == 'request' && !p.solved && !p.hidden && comments == 0 &&
+      DateTime.now().difference(p.createdAt).inDays >= 3;
+
   Widget _post(TutoringPost p, Map<String, String> names, List<ItemComment> comments, List<ItemReaction> reactions) {
     final t = Theme.of(context);
     final mine = p.authorId == widget.me.id;
     final focus = p.id == widget.focusId;
+    final offer = p.kind == 'offer';
+    final kc = offer ? Colors.green.shade700 : Colors.blue.shade700;
+    final stale = _stale(p, comments.length);
+    final canSolve = (mine || widget.me.isOfficer) && !p.hidden;
     return Opacity(
-      opacity: p.hidden ? 0.45 : 1,
+      opacity: p.hidden ? 0.5 : (p.solved ? 0.75 : 1),
       child: Card(
+        clipBehavior: Clip.antiAlias,
+        color: stale ? Color.alphaBlend(Colors.orange.withValues(alpha: 0.08), t.cardColor) : null,
         shape: focus
             ? RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14), side: BorderSide(color: t.colorScheme.primary, width: 2))
             : null,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
+        child: Container(
+          decoration: BoxDecoration(border: Border(left: BorderSide(color: p.solved ? Colors.grey : kc, width: 4))),
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Badge(
-                backgroundColor: p.kind == 'offer' ? Colors.green : Colors.blue,
-                label: Icon(p.kind == 'offer' ? Icons.volunteer_activism : Icons.question_mark,
-                    size: 10, color: Colors.white),
-                child: UserAvatar(id: p.authorId, name: names[p.authorId] ?? '?', radius: 18),
-              ),
-              const SizedBox(width: 12),
               Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${p.kind == 'offer' ? 'Offers help' : 'Needs help'} · ${p.course}', style: t.textTheme.titleSmall),
-                  if (p.body.isNotEmpty)
-                    Padding(padding: const EdgeInsets.only(top: 4), child: mentionText(context, p.body, p.mentions, names)),
-                  Text('${names[p.authorId] ?? ''} · ${fmtDate(p.createdAt)}${p.editedAt != null ? ' · edited' : ''}',
-                      style: t.textTheme.bodySmall),
+                child: Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  // what kind of post
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(color: kc.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(offer ? Icons.volunteer_activism : Icons.help_outline, size: 14, color: kc),
+                      const SizedBox(width: 4),
+                      Text(offer ? 'Offers help' : 'Needs help',
+                          style: t.textTheme.labelSmall?.copyWith(color: kc, fontWeight: FontWeight.w600)),
+                    ]),
+                  ),
+                  // the course
+                  Text(p.course, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                  if (p.solved) StatusChip('Solved ✓', Colors.green.shade700),
+                  if (p.hidden) StatusChip('Hidden', Colors.grey),
+                  if (stale)
+                    StatusChip('No reply for ${DateTime.now().difference(p.createdAt).inDays} days',
+                        Colors.orange.shade900),
                 ]),
               ),
               if (widget.me.isOfficer)
-                TextButton(
-                    onPressed: () async {
-                      await runAction(context, () => Repo.setTutoringHidden(p.id, !p.hidden));
-                      _reload();
-                    },
-                    child: Text(p.hidden ? 'Show' : 'Hide')),
+                IconButton(
+                  tooltip: p.hidden ? 'Show to everyone' : 'Hide from the board',
+                  icon: Icon(p.hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 20),
+                  onPressed: () async {
+                    await runAction(context, () => Repo.setTutoringHidden(p.id, !p.hidden));
+                    _reload();
+                  },
+                ),
               EditDeleteMenu(
                 canEdit: mine,
                 canDelete: mine || widget.me.isOfficer,
@@ -375,7 +404,28 @@ class _TutoringBoardState extends State<TutoringBoard> {
                 },
               ),
             ]),
-            const SizedBox(height: 4),
+            if (p.body.isNotEmpty)
+              Padding(padding: const EdgeInsets.only(top: 6), child: mentionText(context, p.body, p.mentions, names)),
+            const SizedBox(height: 8),
+            Row(children: [
+              UserAvatar(id: p.authorId, name: names[p.authorId] ?? '?', radius: 12),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text('${names[p.authorId] ?? ''} · ${fmtDate(p.createdAt)}${p.editedAt != null ? ' · edited' : ''}',
+                    style: t.textTheme.bodySmall),
+              ),
+              if (canSolve)
+                TextButton.icon(
+                  onPressed: () async {
+                    if (await runAction(context, () => Repo.setTutoringSolved(p.id, !p.solved),
+                        success: p.solved ? 'Open again' : 'Marked as solved')) {
+                      _reload();
+                    }
+                  },
+                  icon: Icon(p.solved ? Icons.undo : Icons.task_alt, size: 18),
+                  label: Text(p.solved ? 'Reopen' : 'Mark solved'),
+                ),
+            ]),
             ItemInteractions(
               kind: 'tutoring',
               itemId: p.id,
@@ -399,10 +449,6 @@ class _TutoringBoardState extends State<TutoringBoard> {
         onRetry: _reload,
         builder: (context, data) {
           final (all, names) = data;
-          final posts = [
-            ...all.where((p) => p.id == widget.focusId),
-            ...all.where((p) => p.id != widget.focusId),
-          ];
           return Scaffold(
             floatingActionButton: FloatingActionButton.extended(
                 onPressed: () => _write(names), icon: const Icon(Icons.add), label: const Text('New post')),
@@ -411,25 +457,130 @@ class _TutoringBoardState extends State<TutoringBoard> {
               builder: (context, cs) => StreamBuilder<List<ItemReaction>>(
                 stream: _reactions,
                 builder: (context, rs) {
+                  final t = Theme.of(context);
                   final comments = cs.data ?? const <ItemComment>[];
                   final reactions = rs.data ?? const <ItemReaction>[];
+                  int count(String id) => comments.where((c) => c.itemId == id).length;
+                  final visible = all.where((p) => !p.hidden).toList();
+                  final open = visible.where((p) => !p.solved).toList();
+                  final monthStart = DateTime(DateTime.now().year, DateTime.now().month);
+                  bool matches(TutoringPost p, String f) => switch (f) {
+                        'open' => !p.hidden && !p.solved,
+                        'offer' => !p.hidden && !p.solved && p.kind == 'offer',
+                        'request' => !p.hidden && !p.solved && p.kind == 'request',
+                        'noreply' => _stale(p, count(p.id)),
+                        'solved' => !p.hidden && p.solved,
+                        'hidden' => p.hidden,
+                        _ => true,
+                      };
+                  final q = _search.text.trim().toLowerCase();
+                  final shown = all
+                      .where((p) => matches(p, _filter))
+                      .where((p) => q.isEmpty || p.course.toLowerCase().contains(q) || p.body.toLowerCase().contains(q))
+                      .toList()
+                    // the post from a notification first, then the newest
+                    ..sort((a, b) {
+                      if (a.id == widget.focusId) return -1;
+                      if (b.id == widget.focusId) return 1;
+                      return b.createdAt.compareTo(a.createdAt);
+                    });
+                  final officer = widget.me.isOfficer;
                   return RefreshIndicator(
                     onRefresh: () async => _reload(),
-                    child: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 90), children: [
-                      Text('MDSU only hosts this board and is not responsible for the tutoring itself.',
-                          style: Theme.of(context).textTheme.bodySmall),
-                      if (posts.isEmpty)
+                    child: CenteredList(maxWidth: 1100, children: [
+                      Text('Students helping students: offer help in a course you are good at, or ask for help. '
+                          'MDSU only hosts this board and is not responsible for the tutoring itself.',
+                          style: t.textTheme.bodySmall),
+                      const SizedBox(height: 12),
+                      if (officer) ...[
+                        Wrap(spacing: 12, runSpacing: 12, children: [
+                          Kpi(
+                              icon: Icons.help_outline,
+                              color: Colors.blue.shade700,
+                              label: 'Need help',
+                              value: '${open.where((p) => p.kind == 'request').length}',
+                              sub: 'open requests',
+                              selected: _filter == 'request',
+                              onTap: () => setState(() => _filter = 'request')),
+                          Kpi(
+                              icon: Icons.volunteer_activism_outlined,
+                              color: Colors.green.shade700,
+                              label: 'Offer help',
+                              value: '${open.where((p) => p.kind == 'offer').length}',
+                              sub: 'open offers',
+                              selected: _filter == 'offer',
+                              onTap: () => setState(() => _filter = 'offer')),
+                          Kpi(
+                              icon: Icons.task_alt,
+                              color: Colors.teal,
+                              label: 'Solved',
+                              value: '${visible.where((p) => p.solvedAt != null && p.solvedAt!.isAfter(monthStart)).length}',
+                              sub: 'this month',
+                              selected: _filter == 'solved',
+                              onTap: () => setState(() => _filter = 'solved')),
+                          Kpi(
+                              icon: Icons.mark_chat_unread_outlined,
+                              color: Colors.orange.shade800,
+                              label: 'No reply',
+                              value: '${all.where((p) => _stale(p, count(p.id))).length}',
+                              sub: 'requests, 3+ days',
+                              newCount: all.where((p) => _stale(p, count(p.id))).length,
+                              selected: _filter == 'noreply',
+                              onTap: () => setState(() => _filter = 'noreply')),
+                        ]),
+                        const SizedBox(height: 12),
+                      ],
+                      Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                        for (final (f, label) in [
+                          ('open', 'Open'),
+                          ('offer', 'Offers help'),
+                          ('request', 'Needs help'),
+                          ('solved', 'Solved'),
+                          if (officer) ('hidden', 'Hidden'),
+                          ('all', 'All'),
+                        ])
+                          ChoiceChip(
+                            label: Text('$label (${all.where((p) => matches(p, f)).length})'),
+                            selected: _filter == f,
+                            onSelected: (_) => setState(() => _filter = f),
+                          ),
+                        SizedBox(
+                          width: 220,
+                          child: TextField(
+                            controller: _search,
+                            onChanged: (_) => setState(() {}),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              prefixIcon: const Icon(Icons.search),
+                              hintText: 'Search course',
+                              suffixIcon: _search.text.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      icon: const Icon(Icons.close), onPressed: () => setState(() => _search.clear())),
+                            ),
+                          ),
+                        ),
+                      ]),
+                      const SizedBox(height: 12),
+                      if (all.isEmpty)
                         EmptyState('Nothing here yet. Offer help in a course you are good at, or ask for help.',
                             icon: Icons.volunteer_activism_outlined,
                             actionLabel: 'New post',
-                            onAction: () => _write(names)),
-                      for (final p in posts)
-                        Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 760),
-                            child: _post(p, names, comments.where((c) => c.itemId == p.id).toList(), reactions),
-                          ),
-                        ),
+                            onAction: () => _write(names))
+                      else if (shown.isEmpty)
+                        const EmptyState('Nothing here', icon: Icons.search_off),
+                      // two columns on wide screens
+                      LayoutBuilder(builder: (context, c) {
+                        final two = c.maxWidth > 860;
+                        final w = two ? (c.maxWidth - 12) / 2 : c.maxWidth;
+                        return Wrap(spacing: 12, runSpacing: 0, children: [
+                          for (final p in shown)
+                            SizedBox(
+                                width: w,
+                                child: _post(p, names, comments.where((x) => x.itemId == p.id).toList(), reactions)),
+                        ]);
+                      }),
+                      const SizedBox(height: 80),
                     ]),
                   );
                 },

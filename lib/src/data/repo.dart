@@ -687,6 +687,10 @@ class Repo {
   static Future<void> setTutoringHidden(String id, bool hidden) =>
       sb.from('tutoring_posts').update({'hidden': hidden}).eq('id', id);
 
+  static Future<void> setTutoringSolved(String id, bool solved) => sb
+      .from('tutoring_posts')
+      .update({'solved_at': solved ? DateTime.now().toUtc().toIso8601String() : null}).eq('id', id);
+
   static Future<void> deleteTutoring(String id) => sb.from('tutoring_posts').delete().eq('id', id);
 
   static Future<void> editTutoring(String id, {required String course, required String body, List<String>? mentions}) =>

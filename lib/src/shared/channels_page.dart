@@ -237,7 +237,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ),
               selectedTileColor: channelColor(c).withValues(alpha: 0.10),
               selectedColor: channelColor(c),
-              trailing: widget.me.isOfficer
+              trailing: widget.me.isOfficer && !widget.wide
                   ? IconButton(
                       tooltip: 'Edit channel',
                       icon: const Icon(Icons.edit_outlined, size: 18),
@@ -288,7 +288,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         if (!widget.wide) return list;
         final sel = _selected ?? (channels.isEmpty ? null : channels.first);
         return Row(children: [
-          SizedBox(width: 280, child: list),
+          SizedBox(width: 320, child: list),
           const VerticalDivider(width: 1),
           Expanded(
             child: sel == null
@@ -299,14 +299,25 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       width: double.infinity,
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                       color: channelColor(sel),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(sel.name,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(color: Colors.white, fontWeight: FontWeight.w600)),
-                        if (sel.description.isNotEmpty)
-                          Text(sel.description, style: TextStyle(color: Colors.white.withValues(alpha: 0.85))),
+                      child: Row(children: [
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(sel.name,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleMedium
+                                    ?.copyWith(color: Colors.white, fontWeight: FontWeight.w600)),
+                            if (sel.description.isNotEmpty)
+                              Text(sel.description, style: TextStyle(color: Colors.white.withValues(alpha: 0.85))),
+                          ]),
+                        ),
+                        if (widget.me.isOfficer)
+                          IconButton(
+                            tooltip: 'Edit channel',
+                            color: Colors.white,
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed: () => _editChannel(channel: sel),
+                          ),
                       ]),
                     ),
                     Expanded(
@@ -472,6 +483,50 @@ class _ChatViewState extends State<ChatView> {
     setState(() => _file = f);
   }
 
+  static bool _isImage(String name) => RegExp(r'\.(png|jpe?g|gif|webp)$', caseSensitive: false).hasMatch(name);
+
+  /// A file as a tile: coloured type badge (PDF red, Word blue, Excel green, PowerPoint orange), name, open
+  Widget _fileTile(Message m) {
+    final t = Theme.of(context);
+    final name = m.fileName ?? 'File';
+    final ext = name.contains('.') ? name.split('.').last.toUpperCase() : 'FILE';
+    final color = switch (ext) {
+      'PDF' => Colors.red.shade700,
+      'DOC' || 'DOCX' => Colors.blue.shade700,
+      'XLS' || 'XLSX' || 'CSV' => Colors.green.shade700,
+      'PPT' || 'PPTX' => Colors.orange.shade800,
+      _ => Colors.blueGrey,
+    };
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: Material(
+        color: t.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => _openFile(m),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(8)),
+                child: Text(ext.length > 4 ? ext.substring(0, 4) : ext,
+                    style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 11)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis)),
+              const SizedBox(width: 6),
+              Icon(Icons.open_in_new, size: 18, color: t.colorScheme.onSurfaceVariant),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openFile(Message m) async {
     try {
       final url = await Repo.channelFileUrl(m.filePath!);
@@ -572,12 +627,8 @@ class _ChatViewState extends State<ChatView> {
       _body(m),
       if (m.filePath != null)
         Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: ActionChip(
-            avatar: const Icon(Icons.attach_file, size: 16),
-            label: Text(m.fileName ?? 'File', overflow: TextOverflow.ellipsis),
-            onPressed: () => _openFile(m),
-          ),
+          padding: const EdgeInsets.only(top: 8),
+          child: _isImage(m.fileName ?? m.filePath!) ? _ImageFile(path: m.filePath!) : _fileTile(m),
         ),
       Row(children: [
         Expanded(child: _reactionBar(m, reactions)),
@@ -940,6 +991,49 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
               isLabelVisible: unread > 0,
               label: Text('$unread'),
               child: const Icon(Icons.notifications_outlined),
+            ),
+          );
+        },
+      );
+}
+
+
+/// A picture sent in a channel, shown in the post (tap to see it full size)
+class _ImageFile extends StatefulWidget {
+  final String path;
+  const _ImageFile({required this.path});
+  @override
+  State<_ImageFile> createState() => _ImageFileState();
+}
+
+class _ImageFileState extends State<_ImageFile> {
+  late final Future<String> _url = Repo.channelFileUrl(widget.path);
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String>(
+        future: _url,
+        builder: (context, s) {
+          if (!s.hasData) {
+            return Container(
+              height: 160,
+              width: 260,
+              decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(10)),
+            );
+          }
+          return GestureDetector(
+            onTap: () => showDialog(
+              context: context,
+              builder: (ctx) => GestureDetector(
+                onTap: () => Navigator.pop(ctx),
+                child: InteractiveViewer(child: Center(child: Image.network(s.data!))),
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320, maxWidth: 520),
+                child: Image.network(s.data!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+              ),
             ),
           );
         },

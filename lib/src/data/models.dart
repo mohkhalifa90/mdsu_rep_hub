@@ -500,7 +500,9 @@ class TutoringPost {
   final bool hidden;
   final List<String> mentions;
   final DateTime? editedAt;
+  final DateTime? solvedAt; // the writer found help / helped someone
   final DateTime createdAt;
+  bool get solved => solvedAt != null;
   TutoringPost.fromMap(Map<String, dynamic> m)
       : id = m['id'] as String,
         kind = m['kind'] as String,
@@ -510,6 +512,7 @@ class TutoringPost {
         hidden = (m['hidden'] ?? false) as bool,
         mentions = ((m['mentions'] as List?) ?? const []).map((e) => '$e').toList(),
         editedAt = m['edited_at'] == null ? null : _dt(m['edited_at']),
+        solvedAt = m['solved_at'] == null ? null : _dt(m['solved_at']),
         createdAt = _dt(m['created_at']);
 }
 
