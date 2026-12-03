@@ -92,7 +92,8 @@ Future<void> openLink(String raw) async {
 }
 
 /// Text with tagged names highlighted and links/emails clickable
-TextSpan mentionSpan(BuildContext context, String body, List<String> mentions, Map<String, String> names) {
+TextSpan mentionSpan(BuildContext context, String body, List<String> mentions, Map<String, String> names,
+    {TextStyle? style}) {
   final t = Theme.of(context);
   final tagged = [
     for (final id in mentions)
@@ -132,13 +133,13 @@ TextSpan mentionSpan(BuildContext context, String body, List<String> mentions, M
     last = m.start + url.length;
   }
   addText(spans, body.substring(last));
-  return TextSpan(style: t.textTheme.bodyMedium, children: spans);
+  return TextSpan(style: style ?? t.textTheme.bodyMedium, children: spans);
 }
 
 /// Text with tagged names highlighted; long text is folded after a few lines with "See more"
 Widget mentionText(BuildContext context, String body, List<String> mentions, Map<String, String> names,
-        {int maxLines = 4}) =>
-    ExpandableText(span: mentionSpan(context, body, mentions, names), maxLines: maxLines);
+        {int maxLines = 4, TextStyle? style}) =>
+    ExpandableText(span: mentionSpan(context, body, mentions, names, style: style), maxLines: maxLines);
 
 /// Shows [maxLines] lines and "See more"; opens to the whole text and "See less".
 class ExpandableText extends StatefulWidget {
@@ -554,40 +555,55 @@ class _ItemInteractionsState extends State<ItemInteractions> {
     }
   }
 
+  /// A comment, Facebook style: photo on the left, a soft bubble with the name and text,
+  /// time and reactions under it – smaller and quieter than the post itself.
   Widget _comment(ItemComment c) {
     final t = Theme.of(context);
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.fromLTRB(10, 6, 4, 4),
-      decoration: BoxDecoration(color: t.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(10)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          UserAvatar(id: c.authorId, name: widget.names[c.authorId] ?? '?', radius: 12),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-                '${widget.names[c.authorId] ?? 'Someone'} · ${fmtDateTime(c.createdAt)}'
-                '${c.editedAt != null ? ' · edited' : ''}',
-                style: t.textTheme.labelSmall),
-          ),
-          EditDeleteMenu(
-            canEdit: c.authorId == widget.meId,
-            canDelete: c.authorId == widget.meId || widget.officer,
-            onEdit: () async {
-              final v = await editTextDialog(context, title: 'Edit comment', initial: c.body);
-              if (v != null && mounted) await runAction(context, () => Repo.editItemComment(c.id, v));
-            },
-            onDelete: () => deleteWithUndo(context, 'Comment deleted', () => Repo.deleteItemComment(c.id),
-                hide: () => setState(() => _hidden.add(c.id)), restore: () => setState(() => _hidden.remove(c.id))),
-          ),
-        ]),
-        mentionText(context, c.body, c.mentions, widget.names),
-        ReactionBar(
-          reactions: _of('comment', c.id),
-          meId: widget.meId,
-          names: widget.names,
-          onToggle: (e, on) => Repo.reactItem('comment', c.id, e, on),
+    final name = widget.names[c.authorId] ?? 'Someone';
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, top: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        UserAvatar(id: c.authorId, name: name, radius: 14),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 8),
+              decoration: BoxDecoration(
+                color: t.colorScheme.surfaceContainerHigh.withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(name, style: t.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 2),
+                mentionText(context, c.body, c.mentions, widget.names, style: t.textTheme.bodySmall?.copyWith(fontSize: 13)),
+              ]),
+            ),
+            Row(children: [
+              const SizedBox(width: 10),
+              Text('${fmtDateTime(c.createdAt)}${c.editedAt != null ? ' · edited' : ''}',
+                  style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
+              const SizedBox(width: 4),
+              Flexible(
+                child: ReactionBar(
+                  reactions: _of('comment', c.id),
+                  meId: widget.meId,
+                  names: widget.names,
+                  onToggle: (e, on) => Repo.reactItem('comment', c.id, e, on),
+                ),
+              ),
+              EditDeleteMenu(
+                canEdit: c.authorId == widget.meId,
+                canDelete: c.authorId == widget.meId || widget.officer,
+                onEdit: () async {
+                  final v = await editTextDialog(context, title: 'Edit comment', initial: c.body);
+                  if (v != null && mounted) await runAction(context, () => Repo.editItemComment(c.id, v));
+                },
+                onDelete: () => deleteWithUndo(context, 'Comment deleted', () => Repo.deleteItemComment(c.id),
+                    hide: () => setState(() => _hidden.add(c.id)), restore: () => setState(() => _hidden.remove(c.id))),
+              ),
+            ]),
+          ]),
         ),
       ]),
     );

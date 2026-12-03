@@ -123,7 +123,7 @@ class PostCard extends StatelessWidget {
             Text(post.title, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
             if (post.body.isNotEmpty) ...[
               const SizedBox(height: 4),
-              mentionText(context, post.body, post.mentions, names ?? const {}),
+              mentionText(context, post.body, post.mentions, names ?? const {}, style: t.textTheme.bodyLarge),
             ],
             if (post.filePath != null) ...[
               const SizedBox(height: 10),

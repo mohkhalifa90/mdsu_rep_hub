@@ -405,7 +405,9 @@ class _TutoringBoardState extends State<TutoringBoard> {
               ),
             ]),
             if (p.body.isNotEmpty)
-              Padding(padding: const EdgeInsets.only(top: 6), child: mentionText(context, p.body, p.mentions, names)),
+              Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: mentionText(context, p.body, p.mentions, names, style: Theme.of(context).textTheme.bodyLarge)),
             const SizedBox(height: 8),
             Row(children: [
               UserAvatar(id: p.authorId, name: names[p.authorId] ?? '?', radius: 12),
