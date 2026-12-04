@@ -730,6 +730,11 @@ insert into public.survey_questions (id, survey_id, position, kind, text, option
   ('00000000-0000-0000-0000-0000000005b2', '00000000-0000-0000-0000-0000000005a1', 1, 'scale', 'Rate it', '{}');
 insert into public.survey_questions (id, survey_id, position, kind, text, required) values
   ('00000000-0000-0000-0000-0000000005b3', '00000000-0000-0000-0000-0000000005a1', 2, 'text', 'Anything else?', false);
+-- the app saves with insert ... returning (select policy must see the new row)
+do $$ declare nid uuid; begin
+  insert into public.surveys (title) values ('Made in the app') returning id into nid;
+  insert into t values ('33f rep saves a survey from the app (insert returning)', nid is not null);
+exception when others then insert into t values ('33f rep saves a survey from the app (insert returning)', false); end $$;
 reset role;
 grant insert on t to anon;
 set role anon;
