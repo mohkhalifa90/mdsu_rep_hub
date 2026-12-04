@@ -722,6 +722,43 @@ update public.tutoring_posts set solved_at = now() where id = '00000000-0000-000
 insert into t select '32 writer marks a tutoring post solved',
   (select solved_at is not null from public.tutoring_posts where id = '00000000-0000-0000-0000-00000000d0e1');
 
+-- 33. Surveys: a rep makes one, a student answers without an account, the Head of Education sees it
+select from pg_temp.as_user('Ahmed Saleh');
+insert into public.surveys (id, slug, title) values ('00000000-0000-0000-0000-0000000005a1', 'testslug01', 'Course feedback');
+insert into public.survey_questions (id, survey_id, position, kind, text, options) values
+  ('00000000-0000-0000-0000-0000000005b1', '00000000-0000-0000-0000-0000000005a1', 0, 'choice', 'Was it good?', array['Yes','No']),
+  ('00000000-0000-0000-0000-0000000005b2', '00000000-0000-0000-0000-0000000005a1', 1, 'scale', 'Rate it', '{}');
+insert into public.survey_questions (id, survey_id, position, kind, text, required) values
+  ('00000000-0000-0000-0000-0000000005b3', '00000000-0000-0000-0000-0000000005a1', 2, 'text', 'Anything else?', false);
+reset role;
+grant insert on t to anon;
+set role anon;
+insert into t select '33 public page shows the survey', (select (public.public_survey('testslug01')->>'open')::boolean);
+select public.submit_survey('testslug01', '{"00000000-0000-0000-0000-0000000005b1":"Yes","00000000-0000-0000-0000-0000000005b2":4}');
+do $$ begin
+  perform public.submit_survey('testslug01', '{"00000000-0000-0000-0000-0000000005b1":"Maybe","00000000-0000-0000-0000-0000000005b2":4}');
+  insert into t values ('33b a choice that is not offered is refused', false);
+exception when others then insert into t values ('33b a choice that is not offered is refused', true); end $$;
+do $$ begin
+  perform public.submit_survey('testslug01', '{"00000000-0000-0000-0000-0000000005b2":4}');
+  insert into t values ('33c a required question must be answered', false);
+exception when others then insert into t values ('33c a required question must be answered', true); end $$;
+reset role;
+set role authenticated;
+select from pg_temp.as_user('Head of Education');
+insert into t select '33d Head of Education sees the answers',
+  (select count(*) = 1 from public.survey_responses where survey_id = '00000000-0000-0000-0000-0000000005a1');
+select from pg_temp.as_user('Ahmed Saleh');
+update public.surveys set status = 'closed' where id = '00000000-0000-0000-0000-0000000005a1';
+reset role;
+set role anon;
+do $$ begin
+  perform public.submit_survey('testslug01', '{"00000000-0000-0000-0000-0000000005b1":"Yes","00000000-0000-0000-0000-0000000005b2":4}');
+  insert into t values ('33e closed survey takes no answers', false);
+exception when others then insert into t values ('33e closed survey takes no answers', true); end $$;
+reset role;
+set role authenticated;
+
 reset role;
 \echo
 select case when passed is true then 'PASS' else 'FAIL' end as result, name from t order by name;

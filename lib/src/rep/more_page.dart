@@ -4,6 +4,7 @@ import '../data/models.dart';
 import '../data/repo.dart';
 import '../shared/avatars.dart';
 import '../shared/badges.dart';
+import '../shared/surveys.dart';
 import '../shared/posts.dart';
 import '../shared/format.dart';
 import '../shared/interactions.dart';
@@ -106,6 +107,8 @@ class MorePage extends StatelessWidget {
                 MaterialPageRoute(builder: (_) => PostsPage(councils: data.councils, standalone: true)))),
         _item(context, Icons.loop, Colors.deepOrange, 'Follow-ups', 'Issues raised and the university\'s answers',
             () => _push(context, 'Follow-ups', RepFollowUpsPage(data: data))),
+        _item(context, Icons.poll_outlined, Colors.indigo, 'Surveys', 'Ask your classmates – link or QR code',
+            () => _push(context, 'Surveys', SurveysPage(me: data.me, councils: data.councils))),
         _item(context, Icons.menu_book_outlined, Colors.teal, 'Handbook – quick facts', null,
             () => _push(context, 'Handbook', const HandbookPage())),
       ]),

@@ -531,3 +531,68 @@ class AppNotification {
         createdAt = _dt(m['created_at']),
         readAt = _dtn(m['read_at']);
 }
+
+// ---------- surveys ----------
+class Survey {
+  final String id;
+  final String slug;
+  final String title;
+  final String description;
+  final String authorId;
+  final String? councilId;
+  final String? meetingId;
+  final String status; // open | closed
+  final DateTime? closesOn;
+  final DateTime createdAt;
+  Survey.fromMap(Map<String, dynamic> m)
+      : id = m['id'] as String,
+        slug = m['slug'] as String,
+        title = m['title'] as String,
+        description = (m['description'] ?? '') as String,
+        authorId = m['author_id'] as String,
+        councilId = m['council_id'] as String?,
+        meetingId = m['meeting_id'] as String?,
+        status = (m['status'] ?? 'open') as String,
+        closesOn = m['closes_on'] == null ? null : DateTime.parse(m['closes_on'] as String),
+        createdAt = _dt(m['created_at']);
+
+  bool get isOpen {
+    if (status != 'open') return false;
+    final c = closesOn;
+    if (c == null) return true;
+    final now = DateTime.now();
+    return !DateTime(now.year, now.month, now.day).isAfter(c);
+  }
+}
+
+class SurveyQuestion {
+  final String? id; // null while being written
+  final String kind; // choice | multi | scale | text
+  final String text;
+  final List<String> options;
+  final bool required;
+  const SurveyQuestion({this.id, required this.kind, required this.text, this.options = const [], this.required = true});
+  SurveyQuestion.fromMap(Map<String, dynamic> m)
+      : id = m['id'] as String?,
+        kind = m['kind'] as String,
+        text = m['text'] as String,
+        options = ((m['options'] as List?) ?? const []).map((e) => '$e').toList(),
+        required = (m['required'] ?? true) as bool;
+}
+
+const surveyKindLabels = {
+  'choice': 'One choice',
+  'multi': 'Several choices',
+  'scale': 'Rating 1–5',
+  'text': 'Written answer',
+};
+
+class SurveyResponse {
+  final String id;
+  final Map<String, dynamic> answers;
+  final DateTime createdAt;
+  SurveyResponse.fromMap(Map<String, dynamic> m)
+      : id = m['id'] as String,
+        answers = ((m['answers'] as Map?) ?? const {}).cast<String, dynamic>(),
+        createdAt = _dt(m['created_at']);
+}

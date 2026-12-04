@@ -676,6 +676,84 @@ class Repo {
     return (ann as List).where((r) => !read.contains(r['id'])).length;
   }
 
+  // ---------- surveys ----------
+  /// Mine (reps) or all (Head of Education) – the database decides
+  static Future<List<Survey>> surveys() async =>
+      _list(await sb.from('surveys').select().order('created_at', ascending: false), Survey.fromMap);
+
+  static Future<List<SurveyQuestion>> surveyQuestions(String surveyId) async => _list(
+      await sb.from('survey_questions').select().eq('survey_id', surveyId).order('position', ascending: true),
+      SurveyQuestion.fromMap);
+
+  static Future<List<SurveyResponse>> surveyResponses(String surveyId) async => _list(
+      await sb.from('survey_responses').select('id, answers, created_at').eq('survey_id', surveyId)
+          .order('created_at', ascending: true),
+      SurveyResponse.fromMap);
+
+  /// survey id → (answers, last answer)
+  static Future<Map<String, (int, DateTime?)>> surveyCounts() async {
+    final rows = await sb.rpc('survey_counts') as List;
+    return {
+      for (final r in rows)
+        r['survey_id'] as String: (
+          (r['answers'] as num).toInt(),
+          r['last_at'] == null ? null : DateTime.parse(r['last_at'] as String).toLocal()
+        )
+    };
+  }
+
+  /// New survey, or change one. Questions are replaced only while nobody has answered.
+  static Future<String> saveSurvey({
+    String? id,
+    required String title,
+    required String description,
+    String? councilId,
+    String? meetingId,
+    DateTime? closesOn,
+    List<SurveyQuestion>? questions,
+  }) async {
+    final values = {
+      'title': title,
+      'description': description,
+      'council_id': councilId,
+      'meeting_id': meetingId,
+      'closes_on': closesOn == null
+          ? null
+          : '${closesOn.year}-${closesOn.month.toString().padLeft(2, '0')}-${closesOn.day.toString().padLeft(2, '0')}',
+    };
+    final surveyId = id ?? (await sb.from('surveys').insert(values).select('id').single())['id'] as String;
+    if (id != null) await sb.from('surveys').update(values).eq('id', id);
+    if (questions != null) {
+      await sb.from('survey_questions').delete().eq('survey_id', surveyId);
+      await sb.from('survey_questions').insert([
+        for (final (i, q) in questions.indexed)
+          {
+            'survey_id': surveyId,
+            'position': i,
+            'kind': q.kind,
+            'text': q.text,
+            'options': q.options,
+            'required': q.required,
+          }
+      ]);
+    }
+    return surveyId;
+  }
+
+  static Future<void> setSurveyOpen(String id, bool open) =>
+      sb.from('surveys').update({'status': open ? 'open' : 'closed'}).eq('id', id);
+
+  static Future<void> deleteSurvey(String id) => sb.from('surveys').delete().eq('id', id);
+
+  /// The answer page (works without signing in)
+  static Future<Map<String, dynamic>?> publicSurvey(String slug) async {
+    final r = await sb.rpc('public_survey', params: {'p_slug': slug});
+    return r == null ? null : (r as Map).cast<String, dynamic>();
+  }
+
+  static Future<void> submitSurvey(String slug, Map<String, dynamic> answers) =>
+      sb.rpc('submit_survey', params: {'p_slug': slug, 'p_answers': answers});
+
   // ---------- tutoring ----------
   static Future<List<TutoringPost>> tutoring() async =>
       _list(await sb.from('tutoring_posts').select().order('created_at', ascending: false), TutoringPost.fromMap);

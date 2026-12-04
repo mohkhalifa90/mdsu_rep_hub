@@ -8,6 +8,7 @@ import 'src/officer/officer_shell.dart';
 import 'src/push/push_service.dart';
 import 'src/rep/rep_shell.dart';
 import 'src/shared/avatars.dart';
+import 'src/shared/surveys.dart';
 import 'src/shared/theme.dart';
 import 'src/shared/widgets.dart';
 
@@ -42,7 +43,12 @@ class RepHubApp extends StatelessWidget {
         theme: AppTheme.instance.build(Brightness.light),
         darkTheme: AppTheme.instance.build(Brightness.dark),
         themeMode: AppTheme.instance.mode,
-        home: supabaseUrl.isEmpty ? const _MissingConfig() : const AuthGate(),
+        // a survey link (…/?s=<code>) opens the answer page – no account needed
+        home: supabaseUrl.isEmpty
+            ? const _MissingConfig()
+            : (Uri.base.queryParameters['s'] ?? '').isNotEmpty
+                ? PublicSurveyPage(slug: Uri.base.queryParameters['s']!)
+                : const AuthGate(),
       ),
     );
   }

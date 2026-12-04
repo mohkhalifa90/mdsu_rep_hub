@@ -7,6 +7,7 @@ import '../push/push_service.dart';
 import '../rep/more_page.dart' show TutoringBoard;
 import '../shared/posts.dart';
 import '../shared/badges.dart';
+import '../shared/surveys.dart';
 import '../shared/channels_page.dart';
 import '../shared/theme.dart';
 import '../shared/tour.dart';
@@ -99,6 +100,7 @@ class _OfficerShellState extends State<OfficerShell> {
     ('reps', Icons.people_outline, 'Representatives'),
     ('programmes', Icons.event_seat_outlined, 'Programmes & seats'),
     ('tutoring', Icons.school_outlined, 'Tutoring board'),
+    ('surveys', Icons.poll_outlined, 'Surveys'),
     ('settings', Icons.settings_outlined, 'Automations & settings'),
   ];
 
@@ -141,6 +143,7 @@ class _OfficerShellState extends State<OfficerShell> {
         'programmes' =>
           ProgrammesPage(key: ValueKey('pr$_refresh'), data: d, onChanged: _reload, openCouncilId: _linkArg),
         'tutoring' => TutoringBoard(key: ValueKey('tu$_refresh'), me: d.me, focusId: _linkArg),
+        'surveys' => SurveysPage(key: ValueKey('sv$_refresh'), me: d.me, councils: d.councils),
         'settings' => SettingsPage(key: ValueKey('se$_refresh'), data: d, onChanged: _reload),
         _ => TodayPage(key: ValueKey('to$_refresh'), data: d, goTo: _openLink),
       };
