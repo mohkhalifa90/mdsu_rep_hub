@@ -596,3 +596,43 @@ class SurveyResponse {
         answers = ((m['answers'] as Map?) ?? const {}).cast<String, dynamic>(),
         createdAt = _dt(m['created_at']);
 }
+
+/// A written answer that was marked (good / problem / idea) or pinned for the meeting
+class SurveyMark {
+  final String responseId;
+  final String questionId;
+  final String? tag; // good | problem | idea
+  final bool pinned;
+  const SurveyMark({required this.responseId, required this.questionId, this.tag, this.pinned = false});
+  SurveyMark.fromMap(Map<String, dynamic> m)
+      : responseId = m['response_id'] as String,
+        questionId = m['question_id'] as String,
+        tag = m['tag'] as String?,
+        pinned = (m['pinned'] ?? false) as bool;
+  String get key => '$responseId|$questionId';
+}
+
+/// One survey in the overview
+class SurveyStats {
+  final String surveyId;
+  final String title;
+  final String? councilId;
+  final String authorId;
+  final DateTime createdAt;
+  final int answers;
+  final int ratings; // how many 1–5 ratings were given
+  final double? ratingAvg;
+  final int happy; // 4 or 5
+  final int unhappy; // 1 or 2
+  SurveyStats.fromMap(Map<String, dynamic> m)
+      : surveyId = m['survey_id'] as String,
+        title = m['title'] as String,
+        councilId = m['council_id'] as String?,
+        authorId = m['author_id'] as String,
+        createdAt = _dt(m['created_at']),
+        answers = (m['answers'] as num?)?.toInt() ?? 0,
+        ratings = (m['ratings'] as num?)?.toInt() ?? 0,
+        ratingAvg = (m['rating_avg'] as num?)?.toDouble(),
+        happy = (m['happy'] as num?)?.toInt() ?? 0,
+        unhappy = (m['unhappy'] as num?)?.toInt() ?? 0;
+}

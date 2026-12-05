@@ -753,6 +753,19 @@ set role authenticated;
 select from pg_temp.as_user('Head of Education');
 insert into t select '33d Head of Education sees the answers',
   (select count(*) = 1 from public.survey_responses where survey_id = '00000000-0000-0000-0000-0000000005a1');
+insert into t select '33g overview shows the average rating',
+  (select rating_avg = 4 and answers = 1 and happy = 1 from public.survey_dashboard()
+   where survey_id = '00000000-0000-0000-0000-0000000005a1');
+select from pg_temp.as_user('Ahmed Saleh');
+insert into public.survey_answer_marks (survey_id, response_id, question_id, tag, pinned)
+  select survey_id, id, '00000000-0000-0000-0000-0000000005b1', 'problem', true
+  from public.survey_responses where survey_id = '00000000-0000-0000-0000-0000000005a1';
+insert into t select '33h writer marks and pins an answer',
+  (select count(*) = 1 from public.survey_answer_marks where pinned and tag = 'problem');
+select from pg_temp.as_user('Lina Berg');
+insert into t select '33i other reps do not see the marks or the overview',
+  (select count(*) = 0 from public.survey_answer_marks)
+  and (select count(*) = 0 from public.survey_dashboard() where survey_id = '00000000-0000-0000-0000-0000000005a1');
 select from pg_temp.as_user('Ahmed Saleh');
 update public.surveys set status = 'closed' where id = '00000000-0000-0000-0000-0000000005a1';
 reset role;

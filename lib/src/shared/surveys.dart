@@ -1,4 +1,4 @@
-import 'package:excel/excel.dart' hide Border, TextSpan;
+import 'package:excel/excel.dart' as xl;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -29,6 +29,7 @@ class SurveysPage extends StatefulWidget {
 class _SurveysPageState extends State<SurveysPage> {
   late Future<(List<Survey>, Map<String, (int, DateTime?)>, Map<String, String>, List<Meeting>)> _f = _load();
   String _filter = 'all'; // all | mine | open | closed
+  String _mode = 'list'; // list | overview (Head of Education)
   bool get _officer => widget.me.isOfficer;
 
   Future<(List<Survey>, Map<String, (int, DateTime?)>, Map<String, String>, List<Meeting>)> _load() async {
@@ -111,6 +112,20 @@ class _SurveysPageState extends State<SurveysPage> {
                     style: t.textTheme.bodySmall),
                 const SizedBox(height: 12),
                 if (_officer) ...[
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'list', icon: Icon(Icons.list_alt), label: Text('Surveys')),
+                      ButtonSegment(value: 'overview', icon: Icon(Icons.insights_outlined), label: Text('Overview')),
+                    ],
+                    selected: {_mode},
+                    onSelectionChanged: (v) => setState(() => _mode = v.first),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (_officer && _mode == 'overview')
+                  SurveyOverview(councils: widget.councils, names: names, meId: widget.me.id)
+                else ...[
+                if (_officer) ...[
                   Wrap(spacing: 12, runSpacing: 12, children: [
                     Kpi(
                         icon: Icons.poll_outlined,
@@ -187,6 +202,7 @@ class _SurveysPageState extends State<SurveysPage> {
                       }
                     },
                   ),
+                ],
                 const SizedBox(height: 80),
               ]),
             ),
@@ -621,73 +637,353 @@ class _SurveyEditorState extends State<SurveyEditor> {
 }
 
 // =====================================================================================
-// Results: bars for choices, average for ratings, the written answers – and Excel
+// Results as a dashboard: click a bar to filter everything, happy / unhappy shares,
+// answers per day, common words, marks and pins – and a summary for the meeting
 // =====================================================================================
-class SurveyResultsPage extends StatelessWidget {
+typedef _Slice = ({String qid, Set<String> values, String label});
+
+const _tagLabels = {'problem': 'Problem', 'idea': 'Idea', 'good': 'Good'};
+const _tagIcons = {
+  'problem': Icons.report_problem_outlined,
+  'idea': Icons.lightbulb_outline,
+  'good': Icons.thumb_up_alt_outlined,
+};
+Color _tagColor(String tag) => switch (tag) {
+      'problem' => Colors.red.shade700,
+      'idea' => Colors.amber.shade800,
+      _ => Colors.green.shade700,
+    };
+
+bool _answered(Object? v) => v != null && !(v is String && v.trim().isEmpty) && !(v is List && v.isEmpty);
+
+List<num> _ratings(List<SurveyResponse> rs, Iterable<SurveyQuestion> qs) => [
+      for (final q in qs.where((q) => q.kind == 'scale'))
+        for (final r in rs)
+          if (r.answers[q.id] is num) r.answers[q.id] as num
+    ];
+
+String _pct(int n, int total) => total == 0 ? '–' : '${(n * 100 / total).round()}%';
+
+/// Words that tell nothing on their own (English and Swedish)
+const _stopWords = {
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'any', 'can', 'had', 'her', 'was', 'one', 'our',
+  'out', 'has', 'have', 'him', 'his', 'how', 'its', 'may', 'new', 'now', 'old', 'see', 'two', 'way', 'who',
+  'did', 'get', 'let', 'put', 'say', 'she', 'too', 'use', 'that', 'with', 'this', 'they', 'from', 'what',
+  'were', 'when', 'your', 'said', 'each', 'which', 'their', 'will', 'other', 'about', 'many', 'then', 'them',
+  'these', 'some', 'would', 'make', 'like', 'into', 'more', 'very', 'also', 'just', 'there', 'been', 'than',
+  'should', 'could', 'because', 'much', 'only', 'think', 'really', 'lot', 'well', 'it\'s', 'don', 'dont',
+  'och', 'att', 'det', 'som', 'den', 'för', 'med', 'var', 'inte', 'har', 'jag', 'kan', 'till', 'ett', 'men',
+  'på', 'av', 'är', 'om', 'så', 'mycket', 'bra', 'vara', 'eller', 'från', 'när', 'vad', 'detta', 'alla',
+};
+
+List<(String, int)> _topWords(List<String> texts, {int max = 10}) {
+  final counts = <String, int>{};
+  final re = RegExp(r'[\p{L}\p{N}]+', unicode: true);
+  for (final t in texts) {
+    final seen = <String>{};
+    for (final m in re.allMatches(t.toLowerCase())) {
+      final w = m.group(0)!;
+      if (w.length < 3 || _stopWords.contains(w) || RegExp(r'^\d+$').hasMatch(w)) continue;
+      if (seen.add(w)) counts[w] = (counts[w] ?? 0) + 1;
+    }
+  }
+  final list = counts.entries.where((e) => e.value >= 2).map((e) => (e.key, e.value)).toList()
+    ..sort((a, b) => b.$2.compareTo(a.$2));
+  return list.take(max).toList();
+}
+
+class SurveyResultsPage extends StatefulWidget {
   final Survey survey;
   const SurveyResultsPage({super.key, required this.survey});
+  @override
+  State<SurveyResultsPage> createState() => _SurveyResultsPageState();
+}
 
-  Future<(List<SurveyQuestion>, List<SurveyResponse>)> _load() async =>
-      (await Repo.surveyQuestions(survey.id), await Repo.surveyResponses(survey.id));
+class _SurveyResultsPageState extends State<SurveyResultsPage> {
+  late final Future<(List<SurveyQuestion>, List<SurveyResponse>)> _f = _load();
+  Map<String, SurveyMark> _marks = {};
+  _Slice? _slice;
+  String _view = 'dash'; // dash | meeting
+
+  Survey get survey => widget.survey;
+
+  Future<(List<SurveyQuestion>, List<SurveyResponse>)> _load() async {
+    final r = await Future.wait<Object>([
+      Repo.surveyQuestions(survey.id),
+      Repo.surveyResponses(survey.id),
+      Repo.surveyMarks(survey.id).catchError((_) => <SurveyMark>[]),
+    ]);
+    _marks = {for (final m in r[2] as List<SurveyMark>) m.key: m};
+    return (r[0] as List<SurveyQuestion>, r[1] as List<SurveyResponse>);
+  }
+
+  bool _inSlice(SurveyResponse r, _Slice s) {
+    final v = r.answers[s.qid];
+    if (v is List) return v.any((x) => s.values.contains('$x'));
+    return v != null && s.values.contains('$v');
+  }
+
+  void _setSlice(_Slice? s) => setState(() => _slice = (s != null && _slice?.qid == s.qid && _slice?.label == s.label) ? null : s);
+
+  Future<void> _mark(String responseId, String questionId, {String? tag, required bool pinned}) async {
+    final key = '$responseId|$questionId';
+    final before = _marks[key];
+    setState(() {
+      if (tag == null && !pinned) {
+        _marks.remove(key);
+      } else {
+        _marks[key] = SurveyMark(responseId: responseId, questionId: questionId, tag: tag, pinned: pinned);
+      }
+    });
+    try {
+      await Repo.setSurveyMark(survey.id, responseId, questionId, tag: tag, pinned: pinned);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (before == null) {
+          _marks.remove(key);
+        } else {
+          _marks[key] = before;
+        }
+      });
+      showSnack(context, errorText(e));
+    }
+  }
 
   @override
   Widget build(BuildContext context) => Loader<(List<SurveyQuestion>, List<SurveyResponse>)>(
-        future: _load(),
+        future: _f,
         builder: (context, data) {
-          final (questions, responses) = data;
+          final (questions, all) = data;
           final t = Theme.of(context);
-          return CenteredList(maxWidth: 860, children: [
-            Wrap(spacing: 12, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
-              Kpi(
-                  icon: Icons.how_to_vote_outlined,
-                  color: Colors.indigo,
-                  label: 'Answers',
-                  value: '${responses.length}',
-                  sub: responses.isEmpty ? 'none yet' : 'last ${fmtDateTime(responses.last.createdAt)}'),
-              Kpi(
-                  icon: survey.isOpen ? Icons.lock_open_outlined : Icons.lock_outline,
-                  color: survey.isOpen ? Colors.green.shade700 : Colors.blueGrey,
-                  label: 'Status',
-                  value: survey.isOpen ? 'Open' : 'Closed',
-                  sub: survey.closesOn == null ? 'no closing date' : 'closes ${fmtDate(survey.closesOn!)}'),
+          final slice = _slice;
+          final rs = slice == null ? all : all.where((r) => _inSlice(r, slice)).toList();
+          return CenteredList(maxWidth: 900, children: [
+            Wrap(spacing: 12, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'dash', icon: Icon(Icons.insights_outlined), label: Text('Dashboard')),
+                  ButtonSegment(value: 'meeting', icon: Icon(Icons.co_present_outlined), label: Text('For the meeting')),
+                ],
+                selected: {_view},
+                onSelectionChanged: (v) => setState(() => _view = v.first),
+              ),
               OutlinedButton.icon(
                 onPressed: () => showSurveyShare(context, survey),
                 icon: const Icon(Icons.qr_code_2),
                 label: const Text('Share'),
               ),
-              FilledButton.icon(
-                onPressed: responses.isEmpty
+              OutlinedButton.icon(
+                onPressed: all.isEmpty
                     ? null
-                    : () => runAction(context, () => _exportSurvey(survey, questions, responses),
+                    : () => runAction(context, () => _exportSurvey(survey, questions, all, _marks),
                         success: 'Excel file saved'),
                 icon: const Icon(Icons.download),
                 label: const Text('Answers (Excel)'),
               ),
             ]),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text('Answers are anonymous – no names or emails are saved.', style: t.textTheme.bodySmall),
             const SizedBox(height: 12),
-            if (responses.isEmpty)
-              const EmptyState('No answers yet. Share the link or QR code with the students.',
-                  icon: Icons.hourglass_empty),
-            for (final (i, q) in questions.indexed) _QuestionResult(index: i, q: q, responses: responses),
+            if (all.isEmpty)
+              const EmptyState('No answers yet. Share the link or QR code with the students.', icon: Icons.hourglass_empty)
+            else if (_view == 'meeting')
+              _MeetingSummary(survey: survey, questions: questions, responses: all, marks: _marks)
+            else ...[
+              if (slice != null) _sliceBanner(context, questions, slice, rs.length, all.length),
+              _kpis(context, questions, rs, all),
+              const SizedBox(height: 12),
+              if (all.length >= 2) _AnswersPerDay(responses: rs),
+              for (final (i, q) in questions.indexed)
+                _QuestionResult(
+                  key: ValueKey(q.id),
+                  index: i,
+                  q: q,
+                  responses: rs,
+                  slice: slice,
+                  onSlice: (values, label) => _setSlice((qid: q.id!, values: values, label: label)),
+                  marks: _marks,
+                  onMark: (responseId, {String? tag, required bool pinned}) =>
+                      _mark(responseId, q.id!, tag: tag, pinned: pinned),
+                ),
+            ],
             const SizedBox(height: 40),
           ]);
         },
       );
+
+  Widget _sliceBanner(BuildContext context, List<SurveyQuestion> qs, _Slice s, int shown, int total) {
+    final t = Theme.of(context);
+    final i = qs.indexWhere((q) => q.id == s.qid);
+    return Card(
+      color: t.colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+        child: Row(children: [
+          Icon(Icons.filter_alt, color: t.colorScheme.onPrimaryContainer),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text.rich(TextSpan(children: [
+              const TextSpan(text: 'Showing only students who answered '),
+              TextSpan(text: '“${s.label}”', style: const TextStyle(fontWeight: FontWeight.bold)),
+              TextSpan(text: ' in question ${i + 1} – $shown of $total answers. Everything below is filtered.'),
+            ])),
+          ),
+          TextButton.icon(
+              onPressed: () => _setSlice(null), icon: const Icon(Icons.close), label: const Text('Show all')),
+        ]),
+      ),
+    );
+  }
+
+  Widget _kpis(BuildContext context, List<SurveyQuestion> qs, List<SurveyResponse> rs, List<SurveyResponse> all) {
+    final complete = rs.where((r) => qs.every((q) => _answered(r.answers[q.id]))).length;
+    final ratings = _ratings(rs, qs);
+    final happy = ratings.where((x) => x >= 4).length;
+    final unhappy = ratings.where((x) => x <= 2).length;
+    final avg = ratings.isEmpty ? null : ratings.fold<num>(0, (a, b) => a + b) / ratings.length;
+    return Wrap(spacing: 12, runSpacing: 12, children: [
+      Kpi(
+          icon: Icons.how_to_vote_outlined,
+          color: Colors.indigo,
+          label: 'Answers',
+          value: '${rs.length}',
+          sub: _slice != null ? 'of ${all.length} (filtered)' : 'last ${fmtDateTime(all.last.createdAt)}'),
+      Kpi(
+          icon: Icons.task_alt,
+          color: Colors.teal,
+          label: 'Answered everything',
+          value: _pct(complete, rs.length),
+          sub: '$complete of ${rs.length} students'),
+      if (ratings.isNotEmpty) ...[
+        Kpi(
+            icon: Icons.star_rounded,
+            color: Colors.amber.shade800,
+            label: 'Average rating',
+            value: '${avg!.toStringAsFixed(1)} / 5',
+            sub: 'all ${ratings.length} ratings'),
+        Kpi(
+            icon: Icons.sentiment_satisfied_alt,
+            color: Colors.green.shade700,
+            label: 'Happy (4–5)',
+            value: _pct(happy, ratings.length),
+            sub: '$happy ratings'),
+        Kpi(
+            icon: Icons.sentiment_dissatisfied,
+            color: Colors.red.shade700,
+            label: 'Unhappy (1–2)',
+            value: _pct(unhappy, ratings.length),
+            sub: '$unhappy ratings'),
+      ],
+      Kpi(
+          icon: survey.isOpen ? Icons.lock_open_outlined : Icons.lock_outline,
+          color: survey.isOpen ? Colors.green.shade700 : Colors.blueGrey,
+          label: 'Status',
+          value: survey.isOpen ? 'Open' : 'Closed',
+          sub: survey.closesOn == null ? 'no closing date' : 'closes ${fmtDate(survey.closesOn!)}'),
+    ]);
+  }
+}
+
+/// Answers per day as small bars
+class _AnswersPerDay extends StatelessWidget {
+  final List<SurveyResponse> responses;
+  const _AnswersPerDay({required this.responses});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    if (responses.isEmpty) return const SizedBox.shrink();
+    DateTime day(DateTime d) => DateTime(d.year, d.month, d.day);
+    final perDay = <DateTime, int>{};
+    for (final r in responses) {
+      final d = day(r.createdAt.toLocal());
+      perDay[d] = (perDay[d] ?? 0) + 1;
+    }
+    var first = perDay.keys.reduce((a, b) => a.isBefore(b) ? a : b);
+    final last = perDay.keys.reduce((a, b) => a.isAfter(b) ? a : b);
+    if (last.difference(first).inDays > 29) first = last.subtract(const Duration(days: 29));
+    final days = [for (var d = first; !d.isAfter(last); d = DateTime(d.year, d.month, d.day + 1)) d];
+    final most = days.map((d) => perDay[d] ?? 0).fold<int>(1, (a, b) => a > b ? a : b);
+    final best = days.reduce((a, b) => (perDay[a] ?? 0) >= (perDay[b] ?? 0) ? a : b);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Answers per day', style: t.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+          Text('Most answers on ${fmtDate(best)} (${perDay[best]}). Few new answers? Share the link again.',
+              style: t.textTheme.bodySmall),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 90,
+            child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              for (final d in days)
+                Expanded(
+                  child: Tooltip(
+                    message: '${fmtDate(d)}: ${perDay[d] ?? 0}',
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+                        if ((perDay[d] ?? 0) > 0)
+                          Text('${perDay[d]}', style: t.textTheme.labelSmall, maxLines: 1, overflow: TextOverflow.clip),
+                        Container(
+                          height: 4 + 62 * (perDay[d] ?? 0) / most,
+                          decoration: BoxDecoration(
+                            color: (perDay[d] ?? 0) == 0 ? t.colorScheme.surfaceContainerHighest : t.colorScheme.primary,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+            ]),
+          ),
+          const SizedBox(height: 4),
+          Row(children: [
+            Text(fmtDate(days.first), style: t.textTheme.labelSmall),
+            const Spacer(),
+            if (days.length > 1) Text(fmtDate(days.last), style: t.textTheme.labelSmall),
+          ]),
+        ]),
+      ),
+    );
+  }
 }
 
 class _QuestionResult extends StatefulWidget {
   final int index;
   final SurveyQuestion q;
   final List<SurveyResponse> responses;
-  const _QuestionResult({required this.index, required this.q, required this.responses});
+  final _Slice? slice;
+  final void Function(Set<String> values, String label) onSlice;
+  final Map<String, SurveyMark> marks;
+  final Future<void> Function(String responseId, {String? tag, required bool pinned}) onMark;
+  const _QuestionResult(
+      {super.key,
+      required this.index,
+      required this.q,
+      required this.responses,
+      required this.slice,
+      required this.onSlice,
+      required this.marks,
+      required this.onMark});
   @override
   State<_QuestionResult> createState() => _QuestionResultState();
 }
 
 class _QuestionResultState extends State<_QuestionResult> {
   bool _allText = false;
+  String _tag = 'all'; // all | problem | idea | good | pinned
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  bool _selected(String label) => widget.slice?.qid == widget.q.id && widget.slice?.label == label;
 
   @override
   Widget build(BuildContext context) {
@@ -695,64 +991,18 @@ class _QuestionResultState extends State<_QuestionResult> {
     final q = widget.q;
     final values = [
       for (final r in widget.responses)
-        if (r.answers[q.id] != null) r.answers[q.id]
+        if (_answered(r.answers[q.id])) r.answers[q.id]
     ];
-    Widget body;
-    if (q.kind == 'choice' || q.kind == 'multi' || q.kind == 'scale') {
-      final labels = q.kind == 'scale' ? ['1', '2', '3', '4', '5'] : q.options;
-      final counts = {for (final l in labels) l: 0};
-      for (final v in values) {
-        final list = v is List ? v.map((e) => '$e') : ['$v'];
-        for (final x in list) {
-          if (counts.containsKey(x)) counts[x] = counts[x]! + 1;
-        }
-      }
-      final total = q.kind == 'multi' ? values.length : counts.values.fold<int>(0, (a, b) => a + b);
-      final avg = q.kind == 'scale' && values.isNotEmpty
-          ? values.map((v) => (v as num).toDouble()).reduce((a, b) => a + b) / values.length
-          : null;
-      body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (avg != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(children: [
-              Text(avg.toStringAsFixed(1), style: t.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
-              const SizedBox(width: 6),
-              Text('of 5 on average', style: t.textTheme.bodyMedium),
-              const SizedBox(width: 8),
-              for (var s = 1; s <= 5; s++)
-                Icon(s <= avg.round() ? Icons.star_rounded : Icons.star_outline_rounded,
-                    color: Colors.amber.shade700, size: 22),
-            ]),
-          ),
-        for (final l in labels) _bar(context, q.kind == 'scale' ? '$l ★' : l, counts[l]!, total),
-      ]);
-    } else {
-      final texts = values.map((v) => '$v').where((v) => v.trim().isNotEmpty).toList().reversed.toList();
-      final show = _allText ? texts : texts.take(5).toList();
-      body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (texts.isEmpty) Text('No written answers yet', style: t.textTheme.bodySmall),
-        for (final x in show)
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(bottom: 6),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-                color: t.colorScheme.surfaceContainerHigh.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10)),
-            child: SelectableText(x),
-          ),
-        if (texts.length > 5)
-          TextButton(
-              onPressed: () => setState(() => _allText = !_allText),
-              child: Text(_allText ? 'Show fewer' : 'Show all ${texts.length}')),
-      ]);
-    }
+    final body = q.kind == 'text' ? _texts(context) : _choices(context, values);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('${widget.index + 1}. ${q.text}', style: t.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
-          Text('${surveyKindLabels[q.kind]} · ${values.length} answered', style: t.textTheme.bodySmall),
+          Text(
+              '${surveyKindLabels[q.kind]} · ${values.length} answered'
+              '${q.kind == 'text' ? '' : ' · click a bar to see only those students'}',
+              style: t.textTheme.bodySmall),
           const SizedBox(height: 10),
           body,
         ]),
@@ -760,41 +1010,429 @@ class _QuestionResultState extends State<_QuestionResult> {
     );
   }
 
-  Widget _bar(BuildContext context, String label, int n, int total) {
+  Widget _choices(BuildContext context, List<Object?> values) {
     final t = Theme.of(context);
-    final share = total == 0 ? 0.0 : n / total;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(children: [
-        SizedBox(width: 150, child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis)),
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: share),
-              duration: const Duration(milliseconds: 600),
-              curve: Curves.easeOutCubic,
-              builder: (_, v, __) => LinearProgressIndicator(
-                  value: v, minHeight: 16, backgroundColor: t.colorScheme.surfaceContainerHighest),
+    final q = widget.q;
+    final labels = q.kind == 'scale' ? ['1', '2', '3', '4', '5'] : q.options;
+    final counts = {for (final l in labels) l: 0};
+    for (final v in values) {
+      final list = v is List ? v.map((e) => '$e') : ['$v'];
+      for (final x in list) {
+        if (counts.containsKey(x)) counts[x] = counts[x]! + 1;
+      }
+    }
+    final total = q.kind == 'multi' ? values.length : counts.values.fold<int>(0, (a, b) => a + b);
+    final avg = q.kind == 'scale' && values.isNotEmpty
+        ? values.map((v) => (v as num).toDouble()).reduce((a, b) => a + b) / values.length
+        : null;
+    final happy = (counts['4'] ?? 0) + (counts['5'] ?? 0);
+    final mid = counts['3'] ?? 0;
+    final unhappy = (counts['1'] ?? 0) + (counts['2'] ?? 0);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (avg != null) ...[
+        Row(children: [
+          Text(avg.toStringAsFixed(1), style: t.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(width: 6),
+          Text('of 5 on average', style: t.textTheme.bodyMedium),
+          const SizedBox(width: 8),
+          for (var s = 1; s <= 5; s++)
+            Icon(s <= avg.round() ? Icons.star_rounded : Icons.star_outline_rounded,
+                color: Colors.amber.shade700, size: 22),
+        ]),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 6, children: [
+          for (final (label, vals, n, color, icon) in [
+            ('Unhappy 1–2', {'1', '2'}, unhappy, Colors.red.shade700, Icons.sentiment_dissatisfied),
+            ('Neutral 3', {'3'}, mid, Colors.blueGrey, Icons.sentiment_neutral),
+            ('Happy 4–5', {'4', '5'}, happy, Colors.green.shade700, Icons.sentiment_satisfied_alt),
+          ])
+            FilterChip(
+              avatar: Icon(icon, size: 18, color: color),
+              label: Text('$label · ${_pct(n, total)}'),
+              selected: _selected(label),
+              onSelected: n == 0 && !_selected(label) ? null : (_) => widget.onSlice(vals, label),
             ),
+        ]),
+        const SizedBox(height: 8),
+      ],
+      for (final l in labels)
+        _bar(context, q.kind == 'scale' ? '$l ★' : l, counts[l]!, total,
+            onTap: counts[l] == 0 && !_selected(q.kind == 'scale' ? '$l ★' : l)
+                ? null
+                : () => widget.onSlice({l}, q.kind == 'scale' ? '$l ★' : l)),
+    ]);
+  }
+
+  Widget _texts(BuildContext context) {
+    final t = Theme.of(context);
+    final q = widget.q;
+    final entries = [
+      for (final r in widget.responses.reversed)
+        if (_answered(r.answers[q.id])) (r.id, '${r.answers[q.id]}')
+    ];
+    SurveyMark? markOf(String rid) => widget.marks['$rid|${q.id}'];
+    int countTag(String tag) =>
+        entries.where((e) => tag == 'pinned' ? (markOf(e.$1)?.pinned ?? false) : markOf(e.$1)?.tag == tag).length;
+    final words = _topWords(entries.map((e) => e.$2).toList());
+    final search = _search.text.trim().toLowerCase();
+    final shownAll = entries.where((e) {
+      if (search.isNotEmpty && !e.$2.toLowerCase().contains(search)) return false;
+      final m = markOf(e.$1);
+      return switch (_tag) {
+        'pinned' => m?.pinned ?? false,
+        'all' => true,
+        _ => m?.tag == _tag,
+      };
+    }).toList();
+    final show = _allText ? shownAll : shownAll.take(6).toList();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (entries.isEmpty) Text('No written answers yet', style: t.textTheme.bodySmall),
+      if (words.isNotEmpty) ...[
+        Text('Words that come up most – click one to see those answers', style: t.textTheme.labelMedium),
+        const SizedBox(height: 6),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final (w, n) in words)
+            FilterChip(
+              label: Text('$w  $n'),
+              selected: search == w,
+              onSelected: (_) => setState(() => _search.text = search == w ? '' : w),
+            ),
+        ]),
+        const SizedBox(height: 10),
+      ],
+      if (entries.length > 3) ...[
+        TextField(
+          controller: _search,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            isDense: true,
+            prefixIcon: const Icon(Icons.search, size: 20),
+            hintText: 'Search in the answers',
+            border: const OutlineInputBorder(),
+            suffixIcon: search.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.close, size: 18), onPressed: () => setState(() => _search.clear())),
           ),
         ),
-        SizedBox(
-            width: 80,
-            child: Text('  $n · ${(share * 100).round()}%', style: t.textTheme.bodySmall, textAlign: TextAlign.right)),
+        const SizedBox(height: 8),
+      ],
+      if (entries.isNotEmpty) ...[
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final (key, label, icon) in [
+            ('all', 'All ${entries.length}', null),
+            ('problem', 'Problems ${countTag('problem')}', _tagIcons['problem']),
+            ('idea', 'Ideas ${countTag('idea')}', _tagIcons['idea']),
+            ('good', 'Good ${countTag('good')}', _tagIcons['good']),
+            ('pinned', 'Pinned ${countTag('pinned')}', Icons.push_pin_outlined),
+          ])
+            ChoiceChip(
+              avatar: icon == null ? null : Icon(icon, size: 16),
+              label: Text(label),
+              selected: _tag == key,
+              onSelected: (_) => setState(() => _tag = key),
+            ),
+        ]),
+        const SizedBox(height: 4),
+        Text('Mark each answer as a problem, an idea or good – and pin the ones to bring to the meeting.',
+            style: t.textTheme.bodySmall),
+        const SizedBox(height: 8),
+      ],
+      if (entries.isNotEmpty && shownAll.isEmpty) Text('No answers match', style: t.textTheme.bodySmall),
+      for (final (rid, text) in show) _answer(context, rid, text, markOf(rid), search),
+      if (shownAll.length > 6)
+        TextButton(
+            onPressed: () => setState(() => _allText = !_allText),
+            child: Text(_allText ? 'Show fewer' : 'Show all ${shownAll.length}')),
+    ]);
+  }
+
+  Widget _answer(BuildContext context, String rid, String text, SurveyMark? m, String search) {
+    final t = Theme.of(context);
+    final tag = m?.tag;
+    final pinned = m?.pinned ?? false;
+    final color = tag == null ? null : _tagColor(tag);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(10, 4, 2, 4),
+      decoration: BoxDecoration(
+        color: (color ?? t.colorScheme.surfaceContainerHigh).withValues(alpha: color == null ? 0.6 : 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: color == null ? null : Border(left: BorderSide(color: color, width: 4)),
+      ),
+      child: Row(children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: SelectableText.rich(_highlight(text, search, t)),
+          ),
+        ),
+        if (tag != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: StatusChip(_tagLabels[tag]!, color!),
+          ),
+        PopupMenuButton<String>(
+          tooltip: 'Mark as…',
+          icon: Icon(tag == null ? Icons.label_outline : _tagIcons[tag], color: color, size: 20),
+          onSelected: (v) => widget.onMark(rid, tag: v == 'none' ? null : v, pinned: pinned),
+          itemBuilder: (_) => [
+            for (final k in ['problem', 'idea', 'good'])
+              CheckedPopupMenuItem(
+                value: k,
+                checked: tag == k,
+                child: Row(children: [
+                  Icon(_tagIcons[k], size: 18, color: _tagColor(k)),
+                  const SizedBox(width: 8),
+                  Text(_tagLabels[k]!),
+                ]),
+              ),
+            if (tag != null) const PopupMenuItem(value: 'none', child: Text('No mark')),
+          ],
+        ),
+        IconButton(
+          tooltip: pinned ? 'Unpin' : 'Pin for the meeting',
+          icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined,
+              size: 20, color: pinned ? t.colorScheme.primary : null),
+          onPressed: () => widget.onMark(rid, tag: tag, pinned: !pinned),
+        ),
       ]),
+    );
+  }
+
+  TextSpan _highlight(String text, String search, ThemeData t) {
+    final lower = text.toLowerCase();
+    if (search.isEmpty || lower.length != text.length) return TextSpan(text: text);
+    final spans = <TextSpan>[];
+    var i = 0;
+    while (true) {
+      final j = lower.indexOf(search, i);
+      if (j < 0) break;
+      spans.add(TextSpan(text: text.substring(i, j)));
+      spans.add(TextSpan(
+          text: text.substring(j, j + search.length),
+          style: TextStyle(backgroundColor: Colors.amber.withValues(alpha: 0.4), fontWeight: FontWeight.w600)));
+      i = j + search.length;
+    }
+    spans.add(TextSpan(text: text.substring(i)));
+    return TextSpan(children: spans);
+  }
+
+  Widget _bar(BuildContext context, String label, int n, int total, {VoidCallback? onTap}) {
+    final t = Theme.of(context);
+    final share = total == 0 ? 0.0 : n / total;
+    final selected = _selected(label);
+    final dim = widget.slice?.qid == widget.q.id && !selected;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 4),
+        decoration: selected
+            ? BoxDecoration(color: t.colorScheme.primaryContainer, borderRadius: BorderRadius.circular(6))
+            : null,
+        child: Opacity(
+          opacity: dim ? 0.45 : 1,
+          child: Row(children: [
+            SizedBox(width: 150, child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis)),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0, end: share),
+                  duration: const Duration(milliseconds: 600),
+                  curve: Curves.easeOutCubic,
+                  builder: (_, v, __) => LinearProgressIndicator(
+                      value: v, minHeight: 16, backgroundColor: t.colorScheme.surfaceContainerHighest),
+                ),
+              ),
+            ),
+            SizedBox(
+                width: 80,
+                child:
+                    Text('  $n · ${(share * 100).round()}%', style: t.textTheme.bodySmall, textAlign: TextAlign.right)),
+          ]),
+        ),
+      ),
     );
   }
 }
 
-Future<void> _exportSurvey(Survey s, List<SurveyQuestion> questions, List<SurveyResponse> responses) async {
-  final excel = Excel.createExcel();
+/// One page to show (or paste) at the meeting: the numbers, and the answers you pinned
+class _MeetingSummary extends StatelessWidget {
+  final Survey survey;
+  final List<SurveyQuestion> questions;
+  final List<SurveyResponse> responses;
+  final Map<String, SurveyMark> marks;
+  const _MeetingSummary(
+      {required this.survey, required this.questions, required this.responses, required this.marks});
+
+  List<(SurveyQuestion, String)> _lines() {
+    final out = <(SurveyQuestion, String)>[];
+    for (final q in questions) {
+      final vals = [
+        for (final r in responses)
+          if (_answered(r.answers[q.id])) r.answers[q.id]
+      ];
+      if (q.kind == 'scale') {
+        if (vals.isEmpty) continue;
+        final nums = vals.map((v) => (v as num).toDouble()).toList();
+        final avg = nums.reduce((a, b) => a + b) / nums.length;
+        out.add((
+          q,
+          '${avg.toStringAsFixed(1)} of 5 · happy (4–5) ${_pct(nums.where((x) => x >= 4).length, nums.length)}'
+              ' · unhappy (1–2) ${_pct(nums.where((x) => x <= 2).length, nums.length)}'
+        ));
+      } else if (q.kind == 'choice' || q.kind == 'multi') {
+        if (vals.isEmpty) continue;
+        final counts = <String, int>{};
+        for (final v in vals) {
+          for (final x in (v is List ? v.map((e) => '$e') : ['$v'])) {
+            counts[x] = (counts[x] ?? 0) + 1;
+          }
+        }
+        final top = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+        out.add((q, top.take(3).map((e) => '${e.key} ${_pct(e.value, vals.length)}').join(' · ')));
+      }
+    }
+    return out;
+  }
+
+  List<String> _pinned(SurveyQuestion q) => [
+        for (final r in responses)
+          if (marks['${r.id}|${q.id}']?.pinned ?? false) '${r.answers[q.id]}'
+      ];
+
+  Map<String, int> _tagCounts(SurveyQuestion q) {
+    final c = <String, int>{};
+    for (final r in responses) {
+      final tag = marks['${r.id}|${q.id}']?.tag;
+      if (tag != null) c[tag] = (c[tag] ?? 0) + 1;
+    }
+    return c;
+  }
+
+  String _plainText() {
+    final b = StringBuffer()
+      ..writeln(survey.title)
+      ..writeln('${responses.length} answers · ${fmtDate(responses.first.createdAt)}–${fmtDate(responses.last.createdAt)}')
+      ..writeln();
+    for (final (q, line) in _lines()) {
+      b
+        ..writeln('${questions.indexOf(q) + 1}. ${q.text}')
+        ..writeln('   $line');
+    }
+    for (final q in questions.where((q) => q.kind == 'text')) {
+      final pins = _pinned(q);
+      final tags = _tagCounts(q);
+      if (pins.isEmpty && tags.isEmpty) continue;
+      b
+        ..writeln()
+        ..writeln('${questions.indexOf(q) + 1}. ${q.text}');
+      if (tags.isNotEmpty) {
+        b.writeln('   ${tags.entries.map((e) => '${e.value} ${_tagLabels[e.key]!.toLowerCase()}').join(' · ')}');
+      }
+      for (final p in pins) {
+        b.writeln('   – “$p”');
+      }
+    }
+    return b.toString();
+  }
+
+  Widget _content(BuildContext context, {bool big = false}) {
+    final t = Theme.of(context);
+    final textQs = questions.where((q) => q.kind == 'text').toList();
+    final anyPins = textQs.any((q) => _pinned(q).isNotEmpty);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(survey.title, style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
+      Text(
+          '${responses.length} answers · ${fmtDate(responses.first.createdAt)} – ${fmtDate(responses.last.createdAt)} · anonymous',
+          style: t.textTheme.bodyMedium),
+      const Divider(height: 28),
+      for (final (q, line) in _lines())
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${questions.indexOf(q) + 1}. ${q.text}', style: t.textTheme.titleSmall),
+            const SizedBox(height: 2),
+            Text(line, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700, color: t.colorScheme.primary)),
+          ]),
+        ),
+      for (final q in textQs) ...[
+        if (_pinned(q).isNotEmpty || _tagCounts(q).isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${questions.indexOf(q) + 1}. ${q.text}', style: t.textTheme.titleSmall),
+              const SizedBox(height: 4),
+              Wrap(spacing: 6, children: [
+                for (final e in _tagCounts(q).entries) StatusChip('${e.value} ${_tagLabels[e.key]}', _tagColor(e.key)),
+              ]),
+              for (final p in _pinned(q))
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 6),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: t.colorScheme.surfaceContainerHigh.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border(left: BorderSide(color: t.colorScheme.primary, width: 4)),
+                  ),
+                  child: Text('“$p”', style: t.textTheme.bodyLarge?.copyWith(fontStyle: FontStyle.italic)),
+                ),
+            ]),
+          ),
+      ],
+      if (textQs.isNotEmpty && !anyPins && !big)
+        Text('Tip: pin answers (📌) in the Dashboard and they show up here as quotes.',
+            style: t.textTheme.bodySmall),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Wrap(spacing: 10, runSpacing: 8, children: [
+          FilledButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: _plainText()));
+              if (context.mounted) showSnack(context, 'Copied – paste it in the agenda, Teams or an email');
+            },
+            icon: const Icon(Icons.copy),
+            label: const Text('Copy as text'),
+          ),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                fullscreenDialog: true,
+                builder: (ctx) => Scaffold(
+                  appBar: AppBar(title: const Text('Survey results')),
+                  body: MediaQuery(
+                    data: MediaQuery.of(ctx).copyWith(textScaler: const TextScaler.linear(1.3)),
+                    child: CenteredList(maxWidth: 1000, children: [_content(ctx, big: true)]),
+                  ),
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.fullscreen),
+            label: const Text('Show on screen'),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(20), child: _content(context))),
+      ]);
+}
+
+Future<void> _exportSurvey(Survey s, List<SurveyQuestion> questions, List<SurveyResponse> responses,
+    [Map<String, SurveyMark> marks = const {}]) async {
+  final excel = xl.Excel.createExcel();
   final first = excel.getDefaultSheet();
   final sheet = excel['Answers'];
   void put(int row, int col, Object v) {
     if (v is String && v.isEmpty) return;
-    sheet.cell(CellIndex.indexByColumnRow(columnIndex: col, rowIndex: row)).value =
-        v is int ? IntCellValue(v) : TextCellValue('$v');
+    sheet.cell(xl.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: row)).value =
+        v is int ? xl.IntCellValue(v) : xl.TextCellValue('$v');
   }
 
   put(0, 0, 'Answered');
@@ -812,6 +1450,30 @@ Future<void> _exportSurvey(Survey s, List<SurveyQuestion> questions, List<Survey
   sheet.setColumnWidth(0, 18);
   for (var i = 0; i < questions.length; i++) {
     sheet.setColumnWidth(i + 1, 32);
+  }
+  if (marks.isNotEmpty) {
+    final m = excel['Marked answers'];
+    void putM(int row, int col, String v) =>
+        m.cell(xl.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: row)).value = xl.TextCellValue(v);
+    putM(0, 0, 'Question');
+    putM(0, 1, 'Answer');
+    putM(0, 2, 'Mark');
+    putM(0, 3, 'Pinned');
+    var row = 1;
+    for (final q in questions) {
+      for (final r in responses) {
+        final mk = marks['${r.id}|${q.id}'];
+        if (mk == null) continue;
+        putM(row, 0, q.text);
+        putM(row, 1, '${r.answers[q.id] ?? ''}');
+        putM(row, 2, mk.tag == null ? '' : _tagLabels[mk.tag]!);
+        putM(row, 3, mk.pinned ? 'Yes' : '');
+        row++;
+      }
+    }
+    m.setColumnWidth(0, 40);
+    m.setColumnWidth(1, 60);
+    m.setColumnWidth(2, 12);
   }
   excel.setDefaultSheet('Answers');
   if (first != null && first != 'Answers') excel.delete(first);
@@ -1005,6 +1667,257 @@ class _PublicSurveyPageState extends State<PublicSurveyPage> {
           input,
         ]),
       ),
+    );
+  }
+}
+
+// =====================================================================================
+// Overview for the Head of Education: all surveys together – per council, per rep,
+// and whether the ratings go up or down from one survey to the next
+// =====================================================================================
+class SurveyOverview extends StatefulWidget {
+  final List<Council> councils;
+  final Map<String, String> names;
+  final String meId;
+  const SurveyOverview({super.key, required this.councils, required this.names, required this.meId});
+  @override
+  State<SurveyOverview> createState() => _SurveyOverviewState();
+}
+
+class _Group {
+  final String label;
+  final List<SurveyStats> surveys = [];
+  _Group(this.label);
+  int get answers => surveys.fold(0, (a, s) => a + s.answers);
+  int get ratings => surveys.fold(0, (a, s) => a + s.ratings);
+  int get happy => surveys.fold(0, (a, s) => a + s.happy);
+  int get unhappy => surveys.fold(0, (a, s) => a + s.unhappy);
+  double? get avg {
+    final n = ratings;
+    if (n == 0) return null;
+    return surveys.fold<double>(0, (a, s) => a + (s.ratingAvg ?? 0) * s.ratings) / n;
+  }
+}
+
+class _SurveyOverviewState extends State<SurveyOverview> {
+  late final Future<List<SurveyStats>> _f = Repo.surveyDashboard();
+
+  String _councilName(String? id) {
+    for (final c in widget.councils) {
+      if (c.id == id) return c.name;
+    }
+    return 'No council';
+  }
+
+  @override
+  Widget build(BuildContext context) => Loader<List<SurveyStats>>(
+        future: _f,
+        builder: (context, all) {
+          final t = Theme.of(context);
+          if (all.isEmpty) {
+            return const EmptyState('No surveys yet – the overview fills up when you or the reps make some.',
+                icon: Icons.insights_outlined);
+          }
+          final total = _Group('All')..surveys.addAll(all);
+          final byCouncil = <String, _Group>{};
+          for (final s in all) {
+            byCouncil.putIfAbsent(s.councilId ?? '-', () => _Group(_councilName(s.councilId))).surveys.add(s);
+          }
+          final byRep = <String, _Group>{};
+          for (final s in all) {
+            byRep
+                .putIfAbsent(s.authorId,
+                    () => _Group(s.authorId == widget.meId ? 'You' : (widget.names[s.authorId] ?? 'Someone')))
+                .surveys
+                .add(s);
+          }
+          // the same council (or the same title) asked more than once → is it getting better?
+          final series = <String, _Group>{};
+          for (final s in all.where((s) => s.ratingAvg != null)) {
+            final key = s.councilId ?? 't:${s.title.trim().toLowerCase()}';
+            series.putIfAbsent(key, () => _Group(s.councilId == null ? s.title : _councilName(s.councilId))).surveys.add(s);
+          }
+          final trends = series.values.where((g) => g.surveys.length >= 2).toList();
+          for (final g in trends) {
+            g.surveys.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+          }
+          final councils = byCouncil.values.toList()..sort((a, b) => b.answers.compareTo(a.answers));
+          final reps = byRep.values.toList()..sort((a, b) => b.surveys.length.compareTo(a.surveys.length));
+          final worst = councils.where((g) => g.avg != null).toList()..sort((a, b) => a.avg!.compareTo(b.avg!));
+
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(spacing: 12, runSpacing: 12, children: [
+              Kpi(
+                  icon: Icons.poll_outlined,
+                  color: Colors.indigo,
+                  label: 'Surveys',
+                  value: '${all.length}',
+                  sub: '${byRep.length} people made them'),
+              Kpi(
+                  icon: Icons.how_to_vote_outlined,
+                  color: Colors.teal,
+                  label: 'Answers',
+                  value: '${total.answers}',
+                  sub: 'about ${(total.answers / all.length).round()} per survey'),
+              if (total.avg != null) ...[
+                Kpi(
+                    icon: Icons.star_rounded,
+                    color: Colors.amber.shade800,
+                    label: 'Average rating',
+                    value: '${total.avg!.toStringAsFixed(1)} / 5',
+                    sub: 'all ${total.ratings} ratings'),
+                Kpi(
+                    icon: Icons.sentiment_satisfied_alt,
+                    color: Colors.green.shade700,
+                    label: 'Happy (4–5)',
+                    value: _pct(total.happy, total.ratings),
+                    sub: 'unhappy ${_pct(total.unhappy, total.ratings)}'),
+              ],
+            ]),
+            if (worst.length >= 2 && worst.first.avg! < 3.5) ...[
+              const SizedBox(height: 12),
+              Card(
+                color: Colors.red.shade50,
+                child: ListTile(
+                  leading: Icon(Icons.priority_high, color: Colors.red.shade700),
+                  title: Text('Lowest ratings: ${worst.first.label} – ${worst.first.avg!.toStringAsFixed(1)} of 5'),
+                  subtitle: Text('${_pct(worst.first.unhappy, worst.first.ratings)} of the ratings were 1 or 2. '
+                      'Worth a look before the next meeting.'),
+                ),
+              ),
+            ],
+            SectionTitle('By council'),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(children: [
+                  for (final g in councils) _groupRow(context, g),
+                ]),
+              ),
+            ),
+            if (trends.isNotEmpty) ...[
+              SectionTitle('Getting better or worse?'),
+              Text('Councils (or surveys with the same title) that were asked more than once – the average rating each time.',
+                  style: t.textTheme.bodySmall),
+              const SizedBox(height: 6),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    for (final g in trends) _trendRow(context, g),
+                  ]),
+                ),
+              ),
+            ] else ...[
+              SectionTitle('Getting better or worse?'),
+              Text('Ask the same council again next semester (or use the same title) and you see here whether '
+                  'the ratings go up or down.', style: t.textTheme.bodySmall),
+            ],
+            SectionTitle('By person'),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(children: [
+                  for (final g in reps)
+                    ListTile(
+                      dense: true,
+                      leading: UserAvatar(
+                          id: g.surveys.first.authorId, name: g.label == 'You' ? '' : g.label, radius: 14),
+                      title: Text(g.label),
+                      subtitle: Text('${g.surveys.length} survey${g.surveys.length == 1 ? '' : 's'} · '
+                          '${g.answers} answers · last ${fmtDate(g.surveys.map((s) => s.createdAt).reduce((a, b) => a.isAfter(b) ? a : b))}'),
+                      trailing: g.avg == null ? null : _stars(context, g.avg!),
+                    ),
+                ]),
+              ),
+            ),
+          ]);
+        },
+      );
+
+  Widget _stars(BuildContext context, double avg) => Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.star_rounded, color: Colors.amber.shade700, size: 18),
+        const SizedBox(width: 2),
+        Text(avg.toStringAsFixed(1), style: Theme.of(context).textTheme.titleSmall),
+      ]);
+
+  Widget _groupRow(BuildContext context, _Group g) {
+    final t = Theme.of(context);
+    final r = g.ratings;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Row(children: [
+        Expanded(
+          flex: 3,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(g.label, style: t.textTheme.titleSmall),
+            Text('${g.surveys.length} survey${g.surveys.length == 1 ? '' : 's'} · ${g.answers} answers',
+                style: t.textTheme.bodySmall),
+          ]),
+        ),
+        SizedBox(width: 60, child: g.avg == null ? const SizedBox() : _stars(context, g.avg!)),
+        Expanded(
+          flex: 3,
+          child: r == 0
+              ? Text('no ratings', style: t.textTheme.bodySmall)
+              : Tooltip(
+                  message: 'unhappy ${_pct(g.unhappy, r)} · neutral ${_pct(r - g.happy - g.unhappy, r)} · '
+                      'happy ${_pct(g.happy, r)}',
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: SizedBox(
+                      height: 14,
+                      child: Row(children: [
+                        if (g.unhappy > 0) Expanded(flex: g.unhappy, child: Container(color: Colors.red.shade400)),
+                        if (r - g.happy - g.unhappy > 0)
+                          Expanded(flex: r - g.happy - g.unhappy, child: Container(color: Colors.blueGrey.shade200)),
+                        if (g.happy > 0) Expanded(flex: g.happy, child: Container(color: Colors.green.shade500)),
+                      ]),
+                    ),
+                  ),
+                ),
+        ),
+        SizedBox(
+            width: 70,
+            child: Text(r == 0 ? '' : '${_pct(g.happy, r)} 😊',
+                textAlign: TextAlign.right, style: t.textTheme.bodySmall)),
+      ]),
+    );
+  }
+
+  Widget _trendRow(BuildContext context, _Group g) {
+    final t = Theme.of(context);
+    final first = g.surveys.first.ratingAvg!;
+    final last = g.surveys.last.ratingAvg!;
+    final diff = last - first;
+    final (icon, color, word) = diff > 0.15
+        ? (Icons.trending_up, Colors.green.shade700, 'better')
+        : diff < -0.15
+            ? (Icons.trending_down, Colors.red.shade700, 'worse')
+            : (Icons.trending_flat, Colors.blueGrey, 'about the same');
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, color: color),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${g.label} – $word (${diff >= 0 ? '+' : ''}${diff.toStringAsFixed(1)})',
+                style: t.textTheme.titleSmall?.copyWith(color: color)),
+            const SizedBox(height: 2),
+            Wrap(spacing: 4, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              for (final (i, s) in g.surveys.indexed) ...[
+                if (i > 0) Icon(Icons.arrow_forward, size: 14, color: t.colorScheme.onSurfaceVariant),
+                Tooltip(
+                  message: s.title,
+                  child: Text('${fmtDateY(s.createdAt)}: ${s.ratingAvg!.toStringAsFixed(1)}',
+                      style: t.textTheme.bodySmall),
+                ),
+              ],
+            ]),
+          ]),
+        ),
+      ]),
     );
   }
 }

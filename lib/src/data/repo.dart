@@ -745,6 +745,32 @@ class Repo {
 
   static Future<void> deleteSurvey(String id) => sb.from('surveys').delete().eq('id', id);
 
+  static Future<List<SurveyMark>> surveyMarks(String surveyId) async =>
+      _list(await sb.from('survey_answer_marks').select().eq('survey_id', surveyId), SurveyMark.fromMap);
+
+  /// Mark a written answer; with no tag and not pinned the mark is removed
+  static Future<void> setSurveyMark(String surveyId, String responseId, String questionId,
+      {String? tag, bool pinned = false}) async {
+    if (tag == null && !pinned) {
+      await sb
+          .from('survey_answer_marks')
+          .delete()
+          .eq('response_id', responseId)
+          .eq('question_id', questionId);
+      return;
+    }
+    await sb.from('survey_answer_marks').upsert({
+      'survey_id': surveyId,
+      'response_id': responseId,
+      'question_id': questionId,
+      'tag': tag,
+      'pinned': pinned,
+    });
+  }
+
+  static Future<List<SurveyStats>> surveyDashboard() async =>
+      _list(await sb.rpc('survey_dashboard'), SurveyStats.fromMap);
+
   /// The answer page (works without signing in)
   static Future<Map<String, dynamic>?> publicSurvey(String slug) async {
     final r = await sb.rpc('public_survey', params: {'p_slug': slug});
