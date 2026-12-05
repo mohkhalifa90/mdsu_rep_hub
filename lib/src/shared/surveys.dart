@@ -1,5 +1,8 @@
 import 'package:excel/excel.dart' as xl;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1259,224 +1262,804 @@ class _QuestionResultState extends State<_QuestionResult> {
   }
 }
 
-/// One page to show (or paste) at the meeting: the numbers, and the answers you pinned
-class _MeetingSummary extends StatelessWidget {
-  final Survey survey;
+// ---------- the numbers behind the meeting page and the Excel summary ----------
+String _shortQ(String text, [int max = 70]) {
+  final t = text.replaceFirst(RegExp(r'^\s*\d+[.)]\s*'), '').trim();
+  return t.length <= max ? t : '${t.substring(0, max - 1).trimRight()}…';
+}
+
+class _RatingStat {
+  final SurveyQuestion q;
+  final int number;
+  final int n, unhappy, neutral, happy;
+  final double avg;
+  const _RatingStat(this.q, this.number, this.n, this.unhappy, this.neutral, this.happy, this.avg);
+}
+
+class _ChoiceStat {
+  final SurveyQuestion q;
+  final int number;
+  final int answered;
+  final List<(String, int)> counts; // most picked first
+  const _ChoiceStat(this.q, this.number, this.answered, this.counts);
+}
+
+class _TextStat {
+  final SurveyQuestion q;
+  final int number;
+  final int answered;
+  final Map<String, int> tags;
+  final List<String> pinned;
+  const _TextStat(this.q, this.number, this.answered, this.tags, this.pinned);
+}
+
+/// A finding in one sentence; level: bad | good | info
+typedef _Finding = ({String level, String text});
+
+class _Analysis {
   final List<SurveyQuestion> questions;
   final List<SurveyResponse> responses;
-  final Map<String, SurveyMark> marks;
-  const _MeetingSummary(
-      {required this.survey, required this.questions, required this.responses, required this.marks});
+  final List<_RatingStat> ratings = [];
+  final List<_ChoiceStat> choices = [];
+  final List<_TextStat> texts = [];
+  int allRatings = 0, allHappy = 0, allUnhappy = 0;
+  double? avg;
 
-  List<(SurveyQuestion, String)> _lines() {
-    final out = <(SurveyQuestion, String)>[];
-    for (final q in questions) {
+  _Analysis(this.questions, this.responses, Map<String, SurveyMark> marks) {
+    var sum = 0.0;
+    for (final (i, q) in questions.indexed) {
       final vals = [
         for (final r in responses)
           if (_answered(r.answers[q.id])) r.answers[q.id]
       ];
       if (q.kind == 'scale') {
         if (vals.isEmpty) continue;
-        final nums = vals.map((v) => (v as num).toDouble()).toList();
-        final avg = nums.reduce((a, b) => a + b) / nums.length;
-        out.add((
-          q,
-          '${avg.toStringAsFixed(1)} of 5 · happy (4–5) ${_pct(nums.where((x) => x >= 4).length, nums.length)}'
-              ' · unhappy (1–2) ${_pct(nums.where((x) => x <= 2).length, nums.length)}'
-        ));
+        final nums = vals.map((v) => (v as num).toInt()).toList();
+        final unhappy = nums.where((x) => x <= 2).length;
+        final happy = nums.where((x) => x >= 4).length;
+        final s = nums.fold<int>(0, (a, b) => a + b);
+        ratings.add(_RatingStat(q, i + 1, nums.length, unhappy, nums.length - unhappy - happy, happy, s / nums.length));
+        allRatings += nums.length;
+        allHappy += happy;
+        allUnhappy += unhappy;
+        sum += s;
       } else if (q.kind == 'choice' || q.kind == 'multi') {
-        if (vals.isEmpty) continue;
-        final counts = <String, int>{};
+        final counts = {for (final o in q.options) o: 0};
         for (final v in vals) {
           for (final x in (v is List ? v.map((e) => '$e') : ['$v'])) {
-            counts[x] = (counts[x] ?? 0) + 1;
+            if (counts.containsKey(x)) counts[x] = counts[x]! + 1;
           }
         }
-        final top = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-        out.add((q, top.take(3).map((e) => '${e.key} ${_pct(e.value, vals.length)}').join(' · ')));
+        final list = counts.entries.map((e) => (e.key, e.value)).toList()..sort((a, b) => b.$2.compareTo(a.$2));
+        choices.add(_ChoiceStat(q, i + 1, vals.length, list));
+      } else {
+        final tags = <String, int>{};
+        final pinned = <String>[];
+        for (final r in responses) {
+          final m = marks['${r.id}|${q.id}'];
+          if (m == null) continue;
+          if (m.tag != null) tags[m.tag!] = (tags[m.tag!] ?? 0) + 1;
+          if (m.pinned && _answered(r.answers[q.id])) pinned.add('${r.answers[q.id]}');
+        }
+        texts.add(_TextStat(q, i + 1, vals.length, tags, pinned));
       }
+    }
+    if (allRatings > 0) avg = sum / allRatings;
+  }
+
+  int get complete => responses.where((r) => questions.every((q) => _answered(r.answers[q.id]))).length;
+  int tagTotal(String tag) => texts.fold(0, (a, t) => a + (t.tags[tag] ?? 0));
+
+  List<_RatingStat> get ratingsWorstFirst => [...ratings]..sort((a, b) => a.avg.compareTo(b.avg));
+
+  List<_Finding> findings() {
+    final out = <_Finding>[];
+    if (allRatings > 0) {
+      final happyShare = allHappy / allRatings, unhappyShare = allUnhappy / allRatings;
+      if (unhappyShare >= 0.3) {
+        out.add((level: 'bad', text: 'Many students are unhappy: ${_pct(allUnhappy, allRatings)} of all ratings were 1 or 2.'));
+      } else if (happyShare >= 0.7) {
+        out.add((level: 'good', text: 'Most students are happy: ${_pct(allHappy, allRatings)} of all ratings were 4 or 5.'));
+      } else {
+        out.add((level: 'info', text: 'Mixed picture: ${_pct(allHappy, allRatings)} happy (4–5), ${_pct(allUnhappy, allRatings)} unhappy (1–2).'));
+      }
+      final sorted = ratingsWorstFirst;
+      final worst = sorted.first;
+      if (worst.avg < 3.5) {
+        out.add((
+          level: 'bad',
+          text: 'Weakest point: “${_shortQ(worst.q.text)}” – ${worst.avg.toStringAsFixed(1)} of 5, '
+              '${_pct(worst.unhappy, worst.n)} unhappy.'
+        ));
+      }
+      if (sorted.length >= 2 && sorted.last.avg >= 3.5 && sorted.last.avg > worst.avg) {
+        final best = sorted.last;
+        out.add((
+          level: 'good',
+          text: 'Strongest point: “${_shortQ(best.q.text)}” – ${best.avg.toStringAsFixed(1)} of 5.'
+        ));
+      }
+    }
+    for (final c in choices.where((c) => c.q.kind == 'choice' && c.answered > 0 && c.counts.isNotEmpty)) {
+      final (top, n) = c.counts.first;
+      if (n * 2 > c.answered) {
+        out.add((level: 'info', text: '“${_shortQ(c.q.text, 50)}”: most answered $top (${_pct(n, c.answered)}).'));
+      }
+    }
+    final problems = tagTotal('problem'), ideas = tagTotal('idea');
+    if (problems > 0) {
+      final most = [...texts]..sort((a, b) => (b.tags['problem'] ?? 0).compareTo(a.tags['problem'] ?? 0));
+      out.add((
+        level: 'bad',
+        text: '$problems problem${problems == 1 ? '' : 's'} raised in the written answers'
+            '${texts.length > 1 ? ' – most in “${_shortQ(most.first.q.text, 50)}”' : ''}.'
+      ));
+    }
+    if (ideas > 0) out.add((level: 'good', text: '$ideas idea${ideas == 1 ? '' : 's'} from students to discuss.'));
+    if (responses.length < 10) {
+      out.add((level: 'info', text: 'Only ${responses.length} answer${responses.length == 1 ? '' : 's'} – read the numbers with care.'));
     }
     return out;
   }
+}
 
-  List<String> _pinned(SurveyQuestion q) => [
-        for (final r in responses)
-          if (marks['${r.id}|${q.id}']?.pinned ?? false) '${r.answers[q.id]}'
-      ];
+Color _ratingColor(double avg) =>
+    avg >= 4 ? Colors.green.shade700 : (avg >= 3 ? Colors.amber.shade800 : Colors.red.shade700);
 
-  Map<String, int> _tagCounts(SurveyQuestion q) {
-    final c = <String, int>{};
-    for (final r in responses) {
-      final tag = marks['${r.id}|${q.id}']?.tag;
-      if (tag != null) c[tag] = (c[tag] ?? 0) + 1;
-    }
-    return c;
+const _chartColors = [
+  Color(0xFF1E88E5),
+  Color(0xFFFB8C00),
+  Color(0xFF43A047),
+  Color(0xFF8E24AA),
+  Color(0xFFE53935),
+  Color(0xFF00ACC1),
+  Color(0xFF6D4C41),
+  Color(0xFF757575),
+];
+
+/// One page for the meeting: big numbers, findings in plain words, simple charts, the pinned quotes
+class _MeetingSummary extends StatelessWidget {
+  final Survey survey;
+  final List<SurveyQuestion> questions;
+  final List<SurveyResponse> responses;
+  final Map<String, SurveyMark> marks;
+  _MeetingSummary({required this.survey, required this.questions, required this.responses, required this.marks});
+
+  final GlobalKey _shot = GlobalKey();
+
+  /// The summary as a PNG – to paste in PowerPoint, an email or the agenda
+  Future<void> _savePicture() async {
+    final boundary = _shot.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+    if (boundary == null) throw Exception('Could not make the picture');
+    final image = await boundary.toImage(pixelRatio: 2);
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    if (data == null) throw Exception('Could not make the picture');
+    final name = survey.title.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
+    await saveBytes('Survey_$name.png', data.buffer.asUint8List(), extension: 'png', title: 'Save picture');
   }
 
-  String _plainText() {
+  String _dates() => '${fmtDate(responses.first.createdAt)} – ${fmtDate(responses.last.createdAt)}';
+
+  String _plainText(_Analysis a) {
     final b = StringBuffer()
       ..writeln(survey.title)
-      ..writeln('${responses.length} answers · ${fmtDate(responses.first.createdAt)}–${fmtDate(responses.last.createdAt)}')
-      ..writeln();
-    for (final (q, line) in _lines()) {
-      b
-        ..writeln('${questions.indexOf(q) + 1}. ${q.text}')
-        ..writeln('   $line');
+      ..writeln('${responses.length} answers · ${_dates()} · anonymous');
+    if (a.avg != null) {
+      b.writeln('Average rating ${a.avg!.toStringAsFixed(1)} of 5 · happy ${_pct(a.allHappy, a.allRatings)} · '
+          'unhappy ${_pct(a.allUnhappy, a.allRatings)}');
     }
-    for (final q in questions.where((q) => q.kind == 'text')) {
-      final pins = _pinned(q);
-      final tags = _tagCounts(q);
-      if (pins.isEmpty && tags.isEmpty) continue;
+    final f = a.findings();
+    if (f.isNotEmpty) {
       b
         ..writeln()
-        ..writeln('${questions.indexOf(q) + 1}. ${q.text}');
-      if (tags.isNotEmpty) {
-        b.writeln('   ${tags.entries.map((e) => '${e.value} ${_tagLabels[e.key]!.toLowerCase()}').join(' · ')}');
+        ..writeln('Key findings');
+      for (final x in f) {
+        b.writeln('${x.level == 'bad' ? '⚠' : x.level == 'good' ? '✓' : '•'} ${x.text}');
       }
-      for (final p in pins) {
+    }
+    if (a.ratings.isNotEmpty) {
+      b
+        ..writeln()
+        ..writeln('Ratings (worst first)');
+      for (final r in a.ratingsWorstFirst) {
+        b.writeln('• ${_shortQ(r.q.text)}: ${r.avg.toStringAsFixed(1)} of 5 '
+            '(happy ${_pct(r.happy, r.n)}, unhappy ${_pct(r.unhappy, r.n)})');
+      }
+    }
+    for (final c in a.choices.where((c) => c.answered > 0)) {
+      b
+        ..writeln()
+        ..writeln(_shortQ(c.q.text))
+        ..writeln('   ${c.counts.where((e) => e.$2 > 0).map((e) => '${e.$1} ${_pct(e.$2, c.answered)}').join(' · ')}');
+    }
+    for (final t in a.texts.where((t) => t.pinned.isNotEmpty || t.tags.isNotEmpty)) {
+      b
+        ..writeln()
+        ..writeln(_shortQ(t.q.text));
+      if (t.tags.isNotEmpty) {
+        b.writeln('   ${t.tags.entries.map((e) => '${e.value} ${_tagLabels[e.key]!.toLowerCase()}').join(' · ')}');
+      }
+      for (final p in t.pinned) {
         b.writeln('   – “$p”');
       }
     }
     return b.toString();
   }
 
-  Widget _content(BuildContext context, {bool big = false}) {
+  Widget _content(BuildContext context, _Analysis a) {
     final t = Theme.of(context);
-    final textQs = questions.where((q) => q.kind == 'text').toList();
-    final anyPins = textQs.any((q) => _pinned(q).isNotEmpty);
+    final findings = a.findings();
+    Widget section(String title, IconData icon) => Padding(
+          padding: const EdgeInsets.only(top: 22, bottom: 10),
+          child: Row(children: [
+            Icon(icon, size: 20, color: t.colorScheme.primary),
+            const SizedBox(width: 8),
+            Text(title, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          ]),
+        );
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(survey.title, style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
-      Text(
-          '${responses.length} answers · ${fmtDate(responses.first.createdAt)} – ${fmtDate(responses.last.createdAt)} · anonymous',
-          style: t.textTheme.bodyMedium),
-      const Divider(height: 28),
-      for (final (q, line) in _lines())
-        Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${questions.indexOf(q) + 1}. ${q.text}', style: t.textTheme.titleSmall),
-            const SizedBox(height: 2),
-            Text(line, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700, color: t.colorScheme.primary)),
-          ]),
-        ),
-      for (final q in textQs) ...[
-        if (_pinned(q).isNotEmpty || _tagCounts(q).isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${questions.indexOf(q) + 1}. ${q.text}', style: t.textTheme.titleSmall),
-              const SizedBox(height: 4),
-              Wrap(spacing: 6, children: [
-                for (final e in _tagCounts(q).entries) StatusChip('${e.value} ${_tagLabels[e.key]}', _tagColor(e.key)),
-              ]),
-              for (final p in _pinned(q))
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.only(top: 6),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: t.colorScheme.surfaceContainerHigh.withValues(alpha: 0.6),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border(left: BorderSide(color: t.colorScheme.primary, width: 4)),
-                  ),
-                  child: Text('“$p”', style: t.textTheme.bodyLarge?.copyWith(fontStyle: FontStyle.italic)),
-                ),
-            ]),
-          ),
+      Text('${responses.length} answers · ${_dates()} · anonymous', style: t.textTheme.bodyMedium),
+      const SizedBox(height: 16),
+      // big numbers
+      Wrap(spacing: 12, runSpacing: 12, children: [
+        _tile(context, '${responses.length}', 'answers', Icons.how_to_vote_outlined, Colors.indigo),
+        if (a.avg != null) ...[
+          _tile(context, a.avg!.toStringAsFixed(1), 'average of 5', Icons.star_rounded, _ratingColor(a.avg!)),
+          _tile(context, _pct(a.allHappy, a.allRatings), 'happy (4–5)', Icons.sentiment_satisfied_alt,
+              Colors.green.shade700),
+          _tile(context, _pct(a.allUnhappy, a.allRatings), 'unhappy (1–2)', Icons.sentiment_dissatisfied,
+              Colors.red.shade700),
+        ],
+        if (a.tagTotal('problem') > 0)
+          _tile(context, '${a.tagTotal('problem')}', 'problems raised', Icons.report_problem_outlined,
+              Colors.red.shade700),
+        if (a.tagTotal('idea') > 0)
+          _tile(context, '${a.tagTotal('idea')}', 'ideas', Icons.lightbulb_outline, Colors.amber.shade800),
+      ]),
+      if (findings.isNotEmpty) ...[
+        section('Key findings', Icons.flag_outlined),
+        for (final f in findings) _finding(context, f),
       ],
-      if (textQs.isNotEmpty && !anyPins && !big)
-        Text('Tip: pin answers (📌) in the Dashboard and they show up here as quotes.',
-            style: t.textTheme.bodySmall),
+      if (a.ratings.isNotEmpty) ...[
+        section('Ratings at a glance – worst first', Icons.bar_chart),
+        _legend(context),
+        const SizedBox(height: 8),
+        for (final r in a.ratingsWorstFirst) _ratingRow(context, r),
+      ],
+      if (a.choices.any((c) => c.answered > 0)) ...[
+        section('Who answered and what they chose', Icons.pie_chart_outline),
+        Wrap(spacing: 16, runSpacing: 16, children: [
+          for (final c in a.choices.where((c) => c.answered > 0)) _choiceCard(context, c),
+        ]),
+      ],
+      if (a.texts.any((x) => x.pinned.isNotEmpty || x.tags.isNotEmpty)) ...[
+        section('In the students’ own words', Icons.format_quote),
+        for (final x in a.texts.where((x) => x.pinned.isNotEmpty || x.tags.isNotEmpty)) _textBlock(context, x),
+      ] else if (a.texts.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: Text('Tip: in the Dashboard, mark written answers (problem / idea / good) and pin (📌) the best ones '
+              '– they show up here as quotes.', style: t.textTheme.bodySmall),
+        ),
     ]);
   }
 
-  @override
-  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Wrap(spacing: 10, runSpacing: 8, children: [
-          FilledButton.icon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: _plainText()));
-              if (context.mounted) showSnack(context, 'Copied – paste it in the agenda, Teams or an email');
-            },
-            icon: const Icon(Icons.copy),
-            label: const Text('Copy as text'),
+  Widget _tile(BuildContext context, String value, String label, IconData icon, Color color) {
+    final t = Theme.of(context);
+    return Container(
+      width: 150,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, color: color, size: 22),
+        const SizedBox(height: 6),
+        Text(value, style: t.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800, color: color)),
+        Text(label, style: t.textTheme.bodySmall),
+      ]),
+    );
+  }
+
+  Widget _finding(BuildContext context, _Finding f) {
+    final (icon, color) = switch (f.level) {
+      'bad' => (Icons.warning_amber_rounded, Colors.red.shade700),
+      'good' => (Icons.check_circle_outline, Colors.green.shade700),
+      _ => (Icons.info_outline, Colors.blueGrey),
+    };
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(10),
+        border: Border(left: BorderSide(color: color, width: 4)),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, color: color, size: 20),
+        const SizedBox(width: 10),
+        Expanded(child: Text(f.text, style: Theme.of(context).textTheme.bodyLarge)),
+      ]),
+    );
+  }
+
+  Widget _legend(BuildContext context) {
+    final t = Theme.of(context);
+    Widget dot(Color c, String label) => Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(width: 12, height: 12, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3))),
+          const SizedBox(width: 4),
+          Text(label, style: t.textTheme.bodySmall),
+        ]);
+    return Wrap(spacing: 14, children: [
+      dot(Colors.red.shade400, 'Unhappy (1–2)'),
+      dot(Colors.blueGrey.shade200, 'Neutral (3)'),
+      dot(Colors.green.shade500, 'Happy (4–5)'),
+    ]);
+  }
+
+  Widget _ratingRow(BuildContext context, _RatingStat r) {
+    final t = Theme.of(context);
+    final color = _ratingColor(r.avg);
+    Widget part(int n, Color c) => n == 0
+        ? const SizedBox.shrink()
+        : Expanded(
+            flex: n,
+            child: Container(
+              color: c,
+              alignment: Alignment.center,
+              child: Text(_pct(n, r.n),
+                  maxLines: 1,
+                  overflow: TextOverflow.clip,
+                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+            ),
+          );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(_shortQ(r.q.text, 90), style: t.textTheme.bodyMedium)),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.star_rounded, color: Colors.white, size: 16),
+              const SizedBox(width: 2),
+              Text(r.avg.toStringAsFixed(1),
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+            ]),
           ),
-          OutlinedButton.icon(
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                fullscreenDialog: true,
-                builder: (ctx) => Scaffold(
-                  appBar: AppBar(title: const Text('Survey results')),
-                  body: MediaQuery(
-                    data: MediaQuery.of(ctx).copyWith(textScaler: const TextScaler.linear(1.3)),
-                    child: CenteredList(maxWidth: 1000, children: [_content(ctx, big: true)]),
-                  ),
+        ]),
+        const SizedBox(height: 4),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: SizedBox(
+            height: 22,
+            child: Row(children: [
+              part(r.unhappy, Colors.red.shade400),
+              part(r.neutral, Colors.blueGrey.shade300),
+              part(r.happy, Colors.green.shade500),
+            ]),
+          ),
+        ),
+        Text('${r.n} rating${r.n == 1 ? '' : 's'}', style: t.textTheme.labelSmall),
+      ]),
+    );
+  }
+
+  Widget _choiceCard(BuildContext context, _ChoiceStat c) {
+    final t = Theme.of(context);
+    final shown = c.counts.where((e) => e.$2 > 0).toList();
+    final donut = c.q.kind == 'choice' && shown.length <= _chartColors.length;
+    final most = shown.isEmpty ? 1 : shown.first.$2;
+    return Container(
+      width: 400,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: t.colorScheme.outlineVariant),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(_shortQ(c.q.text, 80), style: t.textTheme.titleSmall),
+        Text('${c.answered} answered${c.q.kind == 'multi' ? ' · several choices allowed' : ''}',
+            style: t.textTheme.labelSmall),
+        const SizedBox(height: 10),
+        if (donut)
+          Row(children: [
+            SizedBox(
+              width: 120,
+              height: 120,
+              child: CustomPaint(
+                painter: _DonutPainter([for (final e in shown) e.$2.toDouble()], _chartColors),
+                child: Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Text(_pct(shown.first.$2, c.answered),
+                        style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: _chartColors[0])),
+                    SizedBox(
+                      width: 70,
+                      child: Text(shown.first.$1,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.textTheme.labelSmall),
+                    ),
+                  ]),
                 ),
               ),
             ),
-            icon: const Icon(Icons.fullscreen),
-            label: const Text('Show on screen'),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                for (final (i, e) in shown.indexed)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(children: [
+                      Container(
+                          width: 12,
+                          height: 12,
+                          decoration:
+                              BoxDecoration(color: _chartColors[i], borderRadius: BorderRadius.circular(3))),
+                      const SizedBox(width: 6),
+                      Expanded(child: Text(e.$1, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      Text(_pct(e.$2, c.answered), style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ]),
+                  ),
+              ]),
+            ),
+          ])
+        else
+          for (final (i, e) in shown.indexed)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(children: [
+                SizedBox(width: 120, child: Text(e.$1, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FractionallySizedBox(
+                      widthFactor: e.$2 / most,
+                      child: Container(
+                        height: 16,
+                        decoration: BoxDecoration(
+                            color: _chartColors[i % _chartColors.length], borderRadius: BorderRadius.circular(4)),
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                    width: 48,
+                    child: Text(_pct(e.$2, c.answered),
+                        textAlign: TextAlign.right, style: const TextStyle(fontWeight: FontWeight.w700))),
+              ]),
+            ),
+      ]),
+    );
+  }
+
+  Widget _textBlock(BuildContext context, _TextStat x) {
+    final t = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(_shortQ(x.q.text, 100), style: t.textTheme.titleSmall),
+        const SizedBox(height: 6),
+        if (x.tags.isNotEmpty)
+          Wrap(spacing: 8, runSpacing: 6, children: [
+            for (final k in ['problem', 'idea', 'good'])
+              if ((x.tags[k] ?? 0) > 0)
+                Chip(
+                  avatar: Icon(_tagIcons[k], size: 16, color: _tagColor(k)),
+                  label: Text('${x.tags[k]} ${_tagLabels[k]!.toLowerCase()}${x.tags[k] == 1 ? '' : 's'}'),
+                  side: BorderSide(color: _tagColor(k).withValues(alpha: 0.4)),
+                  backgroundColor: _tagColor(k).withValues(alpha: 0.07),
+                  visualDensity: VisualDensity.compact,
+                ),
+          ]),
+        for (final p in x.pinned)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: t.colorScheme.surfaceContainerHigh.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(10),
+              border: Border(left: BorderSide(color: t.colorScheme.primary, width: 4)),
+            ),
+            child: Text('“$p”', style: t.textTheme.bodyLarge?.copyWith(fontStyle: FontStyle.italic)),
           ),
-        ]),
-        const SizedBox(height: 12),
-        Card(child: Padding(padding: const EdgeInsets.all(20), child: _content(context))),
-      ]);
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = _Analysis(questions, responses, marks);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Wrap(spacing: 10, runSpacing: 8, children: [
+        FilledButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: _plainText(a)));
+            if (context.mounted) showSnack(context, 'Copied – paste it in the agenda, Teams or an email');
+          },
+          icon: const Icon(Icons.copy),
+          label: const Text('Copy as text'),
+        ),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              fullscreenDialog: true,
+              builder: (ctx) => Scaffold(
+                appBar: AppBar(title: const Text('Survey results')),
+                body: MediaQuery(
+                  data: MediaQuery.of(ctx).copyWith(textScaler: const TextScaler.linear(1.25)),
+                  child: CenteredList(maxWidth: 1100, children: [_content(ctx, a)]),
+                ),
+              ),
+            ),
+          ),
+          icon: const Icon(Icons.fullscreen),
+          label: const Text('Show on screen'),
+        ),
+        OutlinedButton.icon(
+          onPressed: () => runAction(context, _savePicture, success: 'Picture saved – paste it in PowerPoint or an email'),
+          icon: const Icon(Icons.image_outlined),
+          label: const Text('Save as picture'),
+        ),
+      ]),
+      const SizedBox(height: 12),
+      RepaintBoundary(
+        key: _shot,
+        child: Container(
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+          ),
+          padding: const EdgeInsets.all(24),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _content(context, a),
+            const SizedBox(height: 16),
+            Text('MDSU · made with MDSU Rep Hub', style: Theme.of(context).textTheme.labelSmall),
+          ]),
+        ),
+      ),
+    ]);
+  }
 }
 
-Future<void> _exportSurvey(Survey s, List<SurveyQuestion> questions, List<SurveyResponse> responses,
-    [Map<String, SurveyMark> marks = const {}]) async {
-  final excel = xl.Excel.createExcel();
-  final first = excel.getDefaultSheet();
-  final sheet = excel['Answers'];
-  void put(int row, int col, Object v) {
-    if (v is String && v.isEmpty) return;
-    sheet.cell(xl.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: row)).value =
-        v is int ? xl.IntCellValue(v) : xl.TextCellValue('$v');
+class _DonutPainter extends CustomPainter {
+  final List<double> values;
+  final List<Color> colors;
+  _DonutPainter(this.values, this.colors);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final total = values.fold<double>(0, (a, b) => a + b);
+    if (total <= 0) return;
+    const stroke = 18.0;
+    final rect = Rect.fromLTWH(stroke / 2, stroke / 2, size.width - stroke, size.height - stroke);
+    var start = -1.5707963267948966; // top
+    for (var i = 0; i < values.length; i++) {
+      final sweep = values[i] / total * 6.283185307179586;
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..color = colors[i % colors.length];
+      canvas.drawArc(rect, start, sweep - (values.length > 1 ? 0.03 : 0), false, paint);
+      start += sweep;
+    }
   }
 
-  put(0, 0, 'Answered');
+  @override
+  bool shouldRepaint(covariant _DonutPainter old) => old.values != values;
+}
+
+// ---------- Excel: a summary sheet that reads like the meeting page ----------
+Future<void> _exportSurvey(Survey s, List<SurveyQuestion> questions, List<SurveyResponse> responses,
+    [Map<String, SurveyMark> marks = const {}]) async {
+  final a = _Analysis(questions, responses, marks);
+  final excel = xl.Excel.createExcel();
+  final first = excel.getDefaultSheet();
+
+  xl.ExcelColor hex(String argb) => xl.ExcelColor.fromHexString(argb);
+  const red = 'FFC62828', amber = 'FFEF6C00', green = 'FF2E7D32', grey = 'FF607D8B', blue = 'FF1565C0';
+  const redBg = 'FFFDECEA', amberBg = 'FFFFF3E0', greenBg = 'FFE8F5E9', greyBg = 'FFECEFF1', blueBg = 'FFE3F2FD';
+  String avgColor(double v) => v >= 4 ? green : (v >= 3 ? amber : red);
+  String avgBg(double v) => v >= 4 ? greenBg : (v >= 3 ? amberBg : redBg);
+  String bar(int n, int total, [int width = 20]) => total == 0 ? '' : '█' * ((n * width / total).round());
+
+  // ---- Summary ----
+  final sum = excel['Summary'];
+  void put(int row, int col, Object? v,
+      {bool bold = false, int? size, String? color, String? bg, bool italic = false, bool wrap = false}) {
+    if (v == null || (v is String && v.isEmpty)) return;
+    final c = sum.cell(xl.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: row));
+    c.value = v is int
+        ? xl.IntCellValue(v)
+        : v is double
+            ? xl.DoubleCellValue(double.parse(v.toStringAsFixed(1)))
+            : xl.TextCellValue('$v');
+    c.cellStyle = xl.CellStyle(
+      bold: bold,
+      italic: italic,
+      fontSize: size,
+      fontColorHex: color == null ? xl.ExcelColor.black : hex(color),
+      backgroundColorHex: bg == null ? xl.ExcelColor.none : hex(bg),
+      textWrapping: wrap ? xl.TextWrapping.WrapText : null,
+      verticalAlign: xl.VerticalAlign.Center,
+    );
+  }
+
+  var row = 0;
+  put(row++, 0, s.title, bold: true, size: 18, color: blue);
+  put(row++, 0, '${responses.length} answers · ${fmtDate(responses.first.createdAt)} – '
+      '${fmtDate(responses.last.createdAt)} · anonymous', color: grey, italic: true);
+  row++;
+
+  // big numbers: label row + value row
+  final tiles = <(String, Object, String, String)>[
+    ('Answers', responses.length, blue, blueBg),
+    if (a.avg != null) ('Average (of 5)', a.avg!, avgColor(a.avg!), avgBg(a.avg!)),
+    if (a.avg != null) ('Happy (4–5)', _pct(a.allHappy, a.allRatings), green, greenBg),
+    if (a.avg != null) ('Unhappy (1–2)', _pct(a.allUnhappy, a.allRatings), red, redBg),
+    if (a.tagTotal('problem') > 0) ('Problems raised', a.tagTotal('problem'), red, redBg),
+    if (a.tagTotal('idea') > 0) ('Ideas', a.tagTotal('idea'), amber, amberBg),
+  ];
+  for (final (i, (label, value, color, bg)) in tiles.indexed) {
+    put(row, i, label, color: grey, bg: bg, bold: true);
+    put(row + 1, i, value, size: 20, bold: true, color: color, bg: bg);
+  }
+  sum.setRowHeight(row + 1, 34);
+  row += 3;
+
+  final findings = a.findings();
+  if (findings.isNotEmpty) {
+    put(row++, 0, 'Key findings', bold: true, size: 14, color: blue);
+    for (final f in findings) {
+      final (mark, color, bg) = switch (f.level) {
+        'bad' => ('⚠', red, redBg),
+        'good' => ('✓', green, greenBg),
+        _ => ('•', grey, greyBg),
+      };
+      put(row, 0, '$mark ${f.text}', color: color, bg: bg);
+      for (var c = 1; c < 6; c++) {
+        put(row, c, ' ', bg: bg);
+      }
+      row++;
+    }
+    row++;
+  }
+
+  if (a.ratings.isNotEmpty) {
+    put(row++, 0, 'Ratings – worst first', bold: true, size: 14, color: blue);
+    for (final (i, h) in ['Question', 'Average', 'Unhappy 1–2', 'Neutral 3', 'Happy 4–5', 'Answers', 'Happy share']
+        .indexed) {
+      put(row, i, h, bold: true, bg: greyBg);
+    }
+    row++;
+    for (final r in a.ratingsWorstFirst) {
+      put(row, 0, _shortQ(r.q.text, 90), wrap: true);
+      put(row, 1, r.avg, bold: true, color: avgColor(r.avg), bg: avgBg(r.avg));
+      put(row, 2, _pct(r.unhappy, r.n), color: red);
+      put(row, 3, _pct(r.neutral, r.n), color: grey);
+      put(row, 4, _pct(r.happy, r.n), color: green);
+      put(row, 5, r.n);
+      put(row, 6, bar(r.happy, r.n), color: green);
+      row++;
+    }
+    row++;
+  }
+
+  for (final c in a.choices.where((c) => c.answered > 0)) {
+    put(row++, 0, _shortQ(c.q.text, 90), bold: true, size: 12, color: blue);
+    for (final (i, h) in ['Answer', 'Count', 'Share', '', '', '', 'Chart'].indexed) {
+      if (h.isNotEmpty) put(row, i, h, bold: true, bg: greyBg);
+    }
+    row++;
+    for (final (i, e) in c.counts.indexed) {
+      put(row, 0, e.$1, bold: i == 0 && e.$2 > 0);
+      put(row, 1, e.$2);
+      put(row, 2, _pct(e.$2, c.answered), bold: i == 0 && e.$2 > 0);
+      put(row, 6, bar(e.$2, c.answered), color: blue);
+      row++;
+    }
+    row++;
+  }
+
+  final quoted = a.texts.where((x) => x.pinned.isNotEmpty || x.tags.isNotEmpty).toList();
+  if (quoted.isNotEmpty) {
+    put(row++, 0, 'In the students’ own words', bold: true, size: 14, color: blue);
+    for (final x in quoted) {
+      put(row++, 0, _shortQ(x.q.text, 90), bold: true);
+      if (x.tags.isNotEmpty) {
+        put(row++, 0,
+            ['problem', 'idea', 'good'].where((k) => (x.tags[k] ?? 0) > 0).map((k) => '${x.tags[k]} ${_tagLabels[k]!.toLowerCase()}').join(' · '),
+            color: grey);
+      }
+      for (final p in x.pinned) {
+        put(row++, 0, '“$p”', italic: true, wrap: true);
+      }
+      row++;
+    }
+  }
+  sum.setColumnWidth(0, 60);
+  for (var c = 1; c <= 5; c++) {
+    sum.setColumnWidth(c, 16);
+  }
+  sum.setColumnWidth(6, 26);
+
+  // ---- All answers ----
+  final sheet = excel['Answers'];
+  void cell(int r, int col, Object v, {bool bold = false}) {
+    if (v is String && v.isEmpty) return;
+    final c = sheet.cell(xl.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: r));
+    c.value = v is int ? xl.IntCellValue(v) : xl.TextCellValue('$v');
+    if (bold) c.cellStyle = xl.CellStyle(bold: true, backgroundColorHex: hex(greyBg));
+  }
+
+  cell(0, 0, 'Answered', bold: true);
   for (final (i, q) in questions.indexed) {
-    put(0, i + 1, q.text);
+    cell(0, i + 1, q.text, bold: true);
   }
   for (final (r, resp) in responses.indexed) {
-    put(r + 1, 0, fmtDateTime(resp.createdAt));
+    cell(r + 1, 0, fmtDateTime(resp.createdAt));
     for (final (i, q) in questions.indexed) {
       final v = resp.answers[q.id];
       if (v == null) continue;
-      put(r + 1, i + 1, v is List ? v.join(', ') : (v is num ? v.toInt() : '$v'));
+      cell(r + 1, i + 1, v is List ? v.join(', ') : (v is num ? v.toInt() : '$v'));
     }
   }
   sheet.setColumnWidth(0, 18);
   for (var i = 0; i < questions.length; i++) {
     sheet.setColumnWidth(i + 1, 32);
   }
+
+  // ---- Marked answers ----
   if (marks.isNotEmpty) {
     final m = excel['Marked answers'];
-    void putM(int row, int col, String v) =>
-        m.cell(xl.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: row)).value = xl.TextCellValue(v);
-    putM(0, 0, 'Question');
-    putM(0, 1, 'Answer');
-    putM(0, 2, 'Mark');
-    putM(0, 3, 'Pinned');
-    var row = 1;
-    for (final q in questions) {
-      for (final r in responses) {
-        final mk = marks['${r.id}|${q.id}'];
-        if (mk == null) continue;
-        putM(row, 0, q.text);
-        putM(row, 1, '${r.answers[q.id] ?? ''}');
-        putM(row, 2, mk.tag == null ? '' : _tagLabels[mk.tag]!);
-        putM(row, 3, mk.pinned ? 'Yes' : '');
-        row++;
+    void putM(int r, int col, String v, {String? color, bool bold = false}) {
+      if (v.isEmpty) return;
+      final c = m.cell(xl.CellIndex.indexByColumnRow(columnIndex: col, rowIndex: r));
+      c.value = xl.TextCellValue(v);
+      if (color != null || bold) {
+        c.cellStyle = xl.CellStyle(
+          bold: bold,
+          fontColorHex: color == null ? xl.ExcelColor.black : hex(color),
+          backgroundColorHex: bold ? hex(greyBg) : xl.ExcelColor.none,
+        );
       }
     }
-    m.setColumnWidth(0, 40);
-    m.setColumnWidth(1, 60);
+
+    for (final (i, h) in ['Question', 'Answer', 'Mark', 'Pinned'].indexed) {
+      putM(0, i, h, bold: true);
+    }
+    var r = 1;
+    for (final q in questions) {
+      for (final resp in responses) {
+        final mk = marks['${resp.id}|${q.id}'];
+        if (mk == null) continue;
+        putM(r, 0, _shortQ(q.text, 90));
+        putM(r, 1, '${resp.answers[q.id] ?? ''}');
+        if (mk.tag != null) {
+          putM(r, 2, _tagLabels[mk.tag]!,
+              color: mk.tag == 'problem' ? red : (mk.tag == 'idea' ? amber : green));
+        }
+        putM(r, 3, mk.pinned ? '📌 Yes' : '');
+        r++;
+      }
+    }
+    m.setColumnWidth(0, 45);
+    m.setColumnWidth(1, 70);
     m.setColumnWidth(2, 12);
+    m.setColumnWidth(3, 10);
   }
-  excel.setDefaultSheet('Answers');
-  if (first != null && first != 'Answers') excel.delete(first);
+
+  excel.setDefaultSheet('Summary');
+  if (first != null && first != 'Summary') excel.delete(first);
   final bytes = excel.encode();
   if (bytes == null) throw Exception('Could not create the Excel file');
   final name = s.title.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
