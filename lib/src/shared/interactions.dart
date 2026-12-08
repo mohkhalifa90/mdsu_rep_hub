@@ -79,22 +79,30 @@ Future<void> pickTags(BuildContext context,
 List<String> tagsIn(String text, Set<String> tags, Map<String, String> names) =>
     [for (final id in tags) if (names[id] != null && text.contains('@${names[id]}')) id];
 
-/// Text with tagged names highlighted, as a span (for measuring and folding)
-/// Web links (https://…, www.…) and email addresses in a text
-final _linkRe = RegExp(r'(https?://[^\s<>"]+|www\.[^\s<>"]+|[\w.+-]+@[\w-]+(\.[\w-]+)+)', caseSensitive: false);
-
 /// Opens a link from a post or comment in the browser (emails open the mail app)
 Future<void> openLink(String raw) async {
-  final uri = raw.contains('@') && !raw.contains('/')
-      ? Uri(scheme: 'mailto', path: raw)
-      : Uri.parse(raw.toLowerCase().startsWith('http') ? raw : 'https://$raw');
+  final uri = raw.toLowerCase().startsWith('mailto:')
+      ? Uri.parse(raw)
+      : raw.contains('@') && !raw.contains('/')
+          ? Uri(scheme: 'mailto', path: raw)
+          : Uri.parse(raw.toLowerCase().startsWith('http') ? raw : 'https://$raw');
   await launchUrl(uri, mode: LaunchMode.externalApplication);
 }
 
-/// Text with tagged names highlighted and links/emails clickable
+/// [text](link), **bold**, *italic*, or a bare link / email
+final _inlineRe = RegExp(
+    r'\[([^\]\n]+)\]\(((?:https?://|mailto:|www\.)[^\s)]+)\)'
+    r'|\*\*(.+?)\*\*'
+    r'|(?<![\w*])\*(?![\s*])([^*\n]+?)(?<![\s*])\*(?![\w*])'
+    r'|(https?://[^\s<>"]+|www\.[^\s<>"]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)',
+    caseSensitive: false);
+
+/// Text with tagged names highlighted, links/emails clickable and simple formatting shown:
+/// # Title, - list, **bold**, *italic*, [text](link)
 TextSpan mentionSpan(BuildContext context, String body, List<String> mentions, Map<String, String> names,
     {TextStyle? style}) {
   final t = Theme.of(context);
+  final base = style ?? t.textTheme.bodyMedium ?? const TextStyle();
   final tagged = [
     for (final id in mentions)
       if (names[id] != null) '@${names[id]}'
@@ -104,36 +112,73 @@ TextSpan mentionSpan(BuildContext context, String body, List<String> mentions, M
   final linkStyle = TextStyle(color: t.colorScheme.primary, decoration: TextDecoration.underline);
 
   // plain text → tags highlighted
-  void addText(List<InlineSpan> out, String text) {
+  void addText(List<InlineSpan> out, String text, TextStyle? s) {
     if (text.isEmpty) return;
-    if (tagRe == null) return out.add(TextSpan(text: text));
+    if (tagRe == null) return out.add(TextSpan(text: text, style: s));
     var last = 0;
     for (final hit in tagRe.allMatches(text)) {
-      if (hit.start > last) out.add(TextSpan(text: text.substring(last, hit.start)));
-      out.add(TextSpan(text: hit.group(0), style: tagStyle));
+      if (hit.start > last) out.add(TextSpan(text: text.substring(last, hit.start), style: s));
+      out.add(TextSpan(text: hit.group(0), style: s?.merge(tagStyle) ?? tagStyle));
       last = hit.end;
     }
-    if (last < text.length) out.add(TextSpan(text: text.substring(last)));
+    if (last < text.length) out.add(TextSpan(text: text.substring(last), style: s));
+  }
+
+  void addLink(List<InlineSpan> out, String label, String url, TextStyle? s) => out.add(TextSpan(
+        text: label,
+        style: s?.merge(linkStyle) ?? linkStyle,
+        mouseCursor: SystemMouseCursors.click,
+        recognizer: TapGestureRecognizer()..onTap = () => openLink(url),
+      ));
+
+  void inline(List<InlineSpan> out, String text, TextStyle? s) {
+    var last = 0;
+    for (final m in _inlineRe.allMatches(text)) {
+      if (m.start < last) continue;
+      if (m.group(1) != null) {
+        addText(out, text.substring(last, m.start), s);
+        addLink(out, m.group(1)!, m.group(2)!, s);
+        last = m.end;
+      } else if (m.group(3) != null) {
+        addText(out, text.substring(last, m.start), s);
+        inline(out, m.group(3)!, (s ?? const TextStyle()).merge(const TextStyle(fontWeight: FontWeight.w700)));
+        last = m.end;
+      } else if (m.group(4) != null) {
+        addText(out, text.substring(last, m.start), s);
+        inline(out, m.group(4)!, (s ?? const TextStyle()).merge(const TextStyle(fontStyle: FontStyle.italic)));
+        last = m.end;
+      } else {
+        var url = m.group(5)!;
+        // a full stop or bracket right after a link is not part of it
+        final trail = RegExp(r'[.,;:!?)\]]+$').firstMatch(url)?.group(0) ?? '';
+        url = url.substring(0, url.length - trail.length);
+        addText(out, text.substring(last, m.start), s);
+        addLink(out, url, url, s);
+        last = m.start + url.length;
+      }
+    }
+    addText(out, text.substring(last), s);
   }
 
   final spans = <InlineSpan>[];
-  var last = 0;
-  for (final m in _linkRe.allMatches(body)) {
-    var url = m.group(0)!;
-    // a full stop or bracket right after a link is not part of it
-    final trail = RegExp(r'[.,;:!?)\]]+$').firstMatch(url)?.group(0) ?? '';
-    url = url.substring(0, url.length - trail.length);
-    addText(spans, body.substring(last, m.start));
-    spans.add(TextSpan(
-      text: url,
-      style: linkStyle,
-      mouseCursor: SystemMouseCursors.click,
-      recognizer: TapGestureRecognizer()..onTap = () => openLink(url),
-    ));
-    last = m.start + url.length;
+  final lines = body.split('\n');
+  final headRe = RegExp(r'^(#{1,3})\s+(.*)$');
+  final bulletRe = RegExp(r'^\s*[-*•]\s+(.*)$');
+  for (final (i, line) in lines.indexed) {
+    final h = headRe.firstMatch(line);
+    final b = h == null ? bulletRe.firstMatch(line) : null;
+    if (h != null) {
+      final size = (base.fontSize ?? 14) * (h.group(1)!.length == 1 ? 1.3 : 1.15);
+      inline(spans, h.group(2)!, TextStyle(fontSize: size, fontWeight: FontWeight.w700, height: 1.4));
+    } else if (b != null) {
+      spans.add(const TextSpan(text: '  •  ', style: TextStyle(fontWeight: FontWeight.w700)));
+      inline(spans, b.group(1)!, null);
+    } else {
+      inline(spans, line, null);
+    }
+    if (i < lines.length - 1) spans.add(const TextSpan(text: '\n'));
   }
-  addText(spans, body.substring(last));
-  return TextSpan(style: style ?? t.textTheme.bodyMedium, children: spans);
+  return TextSpan(style: base, children: spans);
 }
 
 /// Text with tagged names highlighted; long text is folded after a few lines with "See more"

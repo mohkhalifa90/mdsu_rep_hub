@@ -8,6 +8,7 @@ import '../data/models.dart';
 import '../data/repo.dart';
 import 'badges.dart';
 import 'format.dart';
+import 'formatting.dart';
 import 'interactions.dart';
 import 'theme.dart';
 import 'avatars.dart';
@@ -258,7 +259,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   child: Text(
                     _ov[c.id]?.body == null
                         ? c.description
-                        : '${names[_ov[c.id]!.author]?.split(' ').first ?? ''}: ${_ov[c.id]!.body!.replaceAll('\n', ' ')}',
+                        : '${names[_ov[c.id]!.author]?.split(' ').first ?? ''}: ${plainText(_ov[c.id]!.body!).replaceAll('\n', ' ')}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -448,7 +449,7 @@ class _ChatViewState extends State<ChatView> {
         title: Text(m.parentId == null ? 'Edit post' : 'Edit comment'),
         content: SizedBox(
           width: 520,
-          child: TextField(controller: c, autofocus: true, minLines: 3, maxLines: 12),
+          child: FormattedField(controller: c, autofocus: true, minLines: 3, maxLines: 12),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -849,10 +850,10 @@ class _ChatViewState extends State<ChatView> {
                     onPressed: () => _tag(_text, _postTags),
                     icon: const Icon(Icons.alternate_email)),
               Expanded(
-                child: TextField(
+                child: FormattedField(
                   controller: _text,
                   minLines: 1,
-                  maxLines: 6,
+                  maxLines: 8,
                   decoration: InputDecoration(
                       hintText: _feed ? 'New post in ${widget.channel.name}…' : 'Write to ${widget.channel.name}…'),
                 ),
@@ -907,7 +908,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                   leading: Icon(n.readAt == null ? Icons.circle : Icons.circle_outlined,
                       size: 12, color: Theme.of(context).colorScheme.primary),
                   title: Text(n.title, style: TextStyle(fontWeight: n.readAt == null ? FontWeight.bold : null)),
-                  subtitle: Text('${n.body}\n${fmtDateTime(n.createdAt)}'),
+                  subtitle: Text('${plainText(n.body)}\n${fmtDateTime(n.createdAt)}'),
                   isThreeLine: true,
                   trailing: n.link != null && n.link!.startsWith('http') ? const Icon(Icons.open_in_new, size: 18) : null,
                   onTap: n.link == null

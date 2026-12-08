@@ -777,6 +777,11 @@ exception when others then insert into t values ('33e closed survey takes no ans
 reset role;
 set role authenticated;
 
+-- 34. Formatting marks are taken out of notifications
+insert into t select '34 notification text has no formatting marks',
+  public.md_plain(E'# Win tickets\n**Spread the link!** see [Help the library](https://mdu.se/x) and *now*\n- one')
+  = E'Win tickets\nSpread the link! see Help the library and now\n• one';
+
 reset role;
 \echo
 select case when passed is true then 'PASS' else 'FAIL' end as result, name from t order by name;

@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../data/models.dart';
 import '../data/repo.dart';
 import 'format.dart';
+import 'formatting.dart';
 import 'interactions.dart';
 import 'avatars.dart';
 import 'widgets.dart';
@@ -334,7 +335,7 @@ class _PostsPageState extends State<PostsPage> {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             TextField(controller: title, decoration: const InputDecoration(labelText: 'Title')),
             const SizedBox(height: 10),
-            TextField(
+            FormattedField(
                 controller: body,
                 minLines: 3,
                 maxLines: 10,
@@ -564,7 +565,7 @@ Future<bool> showNewPostDialog(BuildContext context,
                 const SizedBox(height: 10),
                 TextField(controller: title, decoration: const InputDecoration(labelText: 'Title')),
                 const SizedBox(height: 10),
-                TextField(
+                FormattedField(
                   controller: body,
                   minLines: 3,
                   maxLines: 10,
