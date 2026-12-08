@@ -162,7 +162,7 @@ TextSpan mentionSpan(BuildContext context, String body, List<String> mentions, M
 
   final spans = <InlineSpan>[];
   final lines = body.split('\n');
-  final headRe = RegExp(r'^(#{1,3})\s+(.*)$');
+  final headRe = RegExp(r'^(?:\*\*)?(#{1,3})\s+(.*?)(?:\*\*)?$');
   final bulletRe = RegExp(r'^\s*[-*•]\s+(.*)$');
   for (final (i, line) in lines.indexed) {
     final h = headRe.firstMatch(line);

@@ -15,6 +15,21 @@ String plainText(String s) => s
     .replaceAllMapped(RegExp(r'(^|\n)\s*[-*]\s+'), (m) => '${m.group(1)!}• ')
     .replaceAllMapped(RegExp(r'(^|[^\w*])\*([^\s*][^*\n]*?)\*(?![\w*])'), (m) => '${m.group(1)!}${m.group(2)!}');
 
+/// A post's title is kept as its first line, written "# Title"
+String withTitle(String title, String body) {
+  final t = title.replaceAll('\n', ' ').trim();
+  final b = body.trim();
+  if (t.isEmpty) return b;
+  return b.isEmpty ? '# $t' : '# $t\n$b';
+}
+
+/// Splits "# Title\nrest" into (Title, rest); no title → ('', body)
+(String, String) splitTitle(String body) {
+  final m = RegExp(r'^(?:\*\*)?#{1,3}\s+([^\n]*?)(?:\*\*)?(?:\n|$)').firstMatch(body);
+  if (m == null) return ('', body);
+  return (m.group(1)!.trim(), body.substring(m.end));
+}
+
 /// Puts [text] where the cursor is (replacing a selection)
 void insertAtCursor(TextEditingController c, String text) {
   final v = c.value;
@@ -97,15 +112,38 @@ class _FormattedFieldState extends State<FormattedField> {
     return s.isValid ? s : TextSelection.collapsed(offset: _c.text.length);
   }
 
+  /// Bold / italic around the selection. Several lines: each line on its own (marks work within one line).
+  /// Pressing it again on marked text takes the marks away.
   void _wrap(String mark) {
     final sel = _sel;
     final text = _c.text;
     final inner = text.substring(sel.start, sel.end);
+    String one(String line) {
+      final m = RegExp(r'^(\s*)(.*?)(\s*)$').firstMatch(line)!;
+      final core = m.group(2)!;
+      if (core.isEmpty) return line;
+      // already marked → unmark
+      if (core.length > 2 * mark.length && core.startsWith(mark) && core.endsWith(mark)) {
+        return '${m.group(1)}${core.substring(mark.length, core.length - mark.length)}${m.group(3)}';
+      }
+      // keep "# " and "- " at the start of the line outside the marks
+      final lead = RegExp(r'^(#{1,3}\s+|[-•]\s+|\d+[.)]\s+)').firstMatch(core)?.group(0) ?? '';
+      final rest = core.substring(lead.length);
+      if (rest.isEmpty) return line;
+      return '${m.group(1)}$lead$mark$rest$mark${m.group(3)}';
+    }
+
+    final String changed;
+    if (inner.isEmpty) {
+      changed = '$mark$mark';
+    } else {
+      changed = inner.split('\n').map(one).join('\n');
+    }
     _c.value = TextEditingValue(
-      text: text.replaceRange(sel.start, sel.end, '$mark$inner$mark'),
+      text: text.replaceRange(sel.start, sel.end, changed),
       selection: inner.isEmpty
           ? TextSelection.collapsed(offset: sel.start + mark.length)
-          : TextSelection(baseOffset: sel.start, extentOffset: sel.end + 2 * mark.length),
+          : TextSelection(baseOffset: sel.start, extentOffset: sel.start + changed.length),
     );
     _focus.requestFocus();
   }

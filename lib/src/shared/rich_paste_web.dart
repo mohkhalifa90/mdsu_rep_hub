@@ -33,10 +33,16 @@ const _script = r'''
     if (el.nodeName === 'I' || el.nodeName === 'EM') return true;
     return !!(el.style && el.style.fontStyle === 'italic');
   }
-  function wrap(s, mark) {
+  function wrapOne(s, mark) {
     var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s);
-    if (!m[2] || m[2].indexOf('\n') >= 0) return s;
+    if (!m[2] || /^(# |- |\d+\. )/.test(m[2])) return s; // titles are bold already
     return m[1] + mark + m[2] + mark + m[3];
+  }
+  // bold/italic around several lines or blocks: mark each line on its own
+  function wrap(s, mark) {
+    return s.split(/([\u0001\u0003\n])/).map(function (x) {
+      return /^[\u0001\u0003\n]$/.test(x) ? x : wrapOne(x, mark);
+    }).join('');
   }
   function conv(node, ctx) {
     if (node.nodeType === 3) return node.nodeValue.replace(/[\s ]+/g, ' ');

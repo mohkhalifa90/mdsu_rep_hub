@@ -353,6 +353,7 @@ class ChatView extends StatefulWidget {
 /// chat mode, where everyone writes.)
 class _ChatViewState extends State<ChatView> {
   final _text = TextEditingController();
+  final _title = TextEditingController();
   final _postTags = <String>{};
   bool _announcement = false;
   bool _sending = false;
@@ -380,6 +381,7 @@ class _ChatViewState extends State<ChatView> {
   @override
   void dispose() {
     _text.dispose();
+    _title.dispose();
     for (final c in _comment.values) {
       c.dispose();
     }
@@ -397,7 +399,7 @@ class _ChatViewState extends State<ChatView> {
   List<String> _tagsIn(String text, Set<String> tags) => tagsIn(text, tags, widget.names);
 
   Future<void> _send() async {
-    final text = _text.text.trim();
+    final text = withTitle(_officer ? _title.text : '', _text.text);
     if (text.isEmpty && _file == null) return;
     setState(() => _sending = true);
     final ok = await runAction(context, () async {
@@ -414,6 +416,7 @@ class _ChatViewState extends State<ChatView> {
       _sending = false;
       if (ok) {
         _text.clear();
+        _title.clear();
         _file = null;
         _postTags.clear();
       }
@@ -442,14 +445,26 @@ class _ChatViewState extends State<ChatView> {
   }
 
   Future<void> _edit(Message m) async {
-    final c = TextEditingController(text: m.body);
+    final post = m.parentId == null;
+    final (oldTitle, oldBody) = post ? splitTitle(m.body) : ('', m.body);
+    final c = TextEditingController(text: oldBody.trim());
+    final title = TextEditingController(text: oldTitle);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(m.parentId == null ? 'Edit post' : 'Edit comment'),
+        title: Text(post ? 'Edit post' : 'Edit comment'),
         content: SizedBox(
-          width: 520,
-          child: FormattedField(controller: c, autofocus: true, minLines: 3, maxLines: 12),
+          width: 560,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (post)
+              TextField(
+                controller: title,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+                decoration: const InputDecoration(labelText: 'Title (optional)'),
+              ),
+            if (post) const SizedBox(height: 8),
+            FormattedField(controller: c, autofocus: !post, minLines: 3, maxLines: 12),
+          ]),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -457,8 +472,9 @@ class _ChatViewState extends State<ChatView> {
         ],
       ),
     );
-    if (ok != true || c.text.trim().isEmpty || !mounted) return;
-    await runAction(context, () => Repo.editMessage(m.id, c.text.trim()), success: 'Saved');
+    final text = withTitle(post ? title.text : '', c.text);
+    if (ok != true || text.isEmpty || !mounted) return;
+    await runAction(context, () => Repo.editMessage(m.id, text), success: 'Saved');
   }
 
   Future<void> _delete(Message m) async {
@@ -832,6 +848,19 @@ class _ChatViewState extends State<ChatView> {
                 value: _announcement,
                 onChanged: (v) => setState(() => _announcement = v ?? false),
                 title: const Text('Announcement (highlighted)'),
+              ),
+            if (_officer)
+              Padding(
+                padding: const EdgeInsets.only(left: 96, right: 56, bottom: 4),
+                child: TextField(
+                  controller: _title,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    labelText: 'Title (optional) – shows big and bold',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
               ),
             if (_file != null)
               Align(
