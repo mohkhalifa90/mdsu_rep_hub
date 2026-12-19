@@ -8,6 +8,7 @@ import '../shared/posts.dart';
 import '../shared/badges.dart';
 import '../shared/channels_page.dart';
 import '../shared/format.dart';
+import '../shared/sr_education.dart';
 import '../shared/theme.dart';
 import '../shared/tour.dart';
 import '../shared/widgets.dart';
@@ -104,6 +105,13 @@ class _RepShellState extends State<RepShell> {
       return;
     }
     if (link == 'more') return setState(() => _tab = 4);
+    if (link == 'quiz') {
+      setState(() => _tab = 4);
+      openQuiz(context).then((passed) {
+        if (passed == true) _reload();
+      });
+      return;
+    }
     if (link == 'followups' || link.startsWith('followups/')) {
       final parts = link.split('/');
       setState(() => _tab = 4);
@@ -286,8 +294,10 @@ class _RepHomePageState extends State<RepHomePage> {
             }
           }
           if (!d.me.quizPassed) {
-            todos.add(_todo(context, Icons.quiz_outlined, 'Pass this semester\'s quiz',
-                'Needed to be paid · ask the Head of Education for the link', 'OK', () {}, showAction: false));
+            todos.add(_todo(context, Icons.quiz_outlined, 'Pass this semester\'s SR quiz',
+                'Needed to send your time report · about 10 minutes', 'Start', () async {
+              if (await openQuiz(context) == true) widget.onChanged();
+            }));
           }
           if (!d.me.isMember) {
             todos.add(_todo(context, Icons.card_membership_outlined, 'Become a union member',

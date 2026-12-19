@@ -636,3 +636,112 @@ class SurveyStats {
         happy = (m['happy'] as num?)?.toInt() ?? 0,
         unhappy = (m['unhappy'] as num?)?.toInt() ?? 0;
 }
+
+/// A question of the SR quiz, as the Head of Education edits it (with the right answers)
+class QuizQuestion {
+  final String? id;
+  final int position;
+  final String text;
+  final bool multi; // several answers allowed
+  final List<String> options;
+  final List<int> correct; // indexes into options
+  final String explanation;
+  final int? handbookPage;
+  final bool needsCheck;
+  const QuizQuestion({
+    this.id,
+    required this.position,
+    required this.text,
+    required this.multi,
+    required this.options,
+    required this.correct,
+    this.explanation = '',
+    this.handbookPage,
+    this.needsCheck = false,
+  });
+  QuizQuestion.fromMap(Map<String, dynamic> m)
+      : id = m['id'] as String,
+        position = (m['position'] as num?)?.toInt() ?? 0,
+        text = m['text'] as String,
+        multi = (m['multi'] ?? false) as bool,
+        options = ((m['options'] as List?) ?? const []).map((e) => '$e').toList(),
+        correct = ((m['correct'] as List?) ?? const []).map((e) => (e as num).toInt()).toList(),
+        explanation = (m['explanation'] ?? '') as String,
+        handbookPage = (m['handbook_page'] as num?)?.toInt(),
+        needsCheck = (m['needs_check'] ?? false) as bool;
+  Map<String, dynamic> toMap() => {
+        'position': position,
+        'text': text.trim(),
+        'multi': multi,
+        'options': options.map((o) => o.trim()).toList(),
+        'correct': correct,
+        'explanation': explanation.trim(),
+        'handbook_page': handbookPage,
+        'needs_check': needsCheck,
+      };
+}
+
+/// A quiz question as a rep gets it: no right answers
+class QuizItem {
+  final String id;
+  final String text;
+  final bool multi;
+  final List<String> options;
+  final int? handbookPage;
+  QuizItem.fromMap(Map<String, dynamic> m)
+      : id = m['id'] as String,
+        text = m['text'] as String,
+        multi = (m['multi'] ?? false) as bool,
+        options = ((m['options'] as List?) ?? const []).map((e) => '$e').toList(),
+        handbookPage = (m['handbook_page'] as num?)?.toInt();
+}
+
+/// After answering one question: right or wrong, the right answer and why
+class QuizCheck {
+  final bool correct;
+  final List<int> answer;
+  final String explanation;
+  final int? page;
+  QuizCheck.fromMap(Map<String, dynamic> m)
+      : correct = (m['correct'] ?? false) as bool,
+        answer = ((m['answer'] as List?) ?? const []).map((e) => (e as num).toInt()).toList(),
+        explanation = (m['explanation'] ?? '') as String,
+        page = (m['page'] as num?)?.toInt();
+}
+
+/// The result of a whole quiz
+class QuizResult {
+  final int score, total, percent, need;
+  final bool passed;
+  QuizResult.fromMap(Map<String, dynamic> m)
+      : score = (m['score'] as num).toInt(),
+        total = (m['total'] as num).toInt(),
+        percent = (m['percent'] as num).toInt(),
+        need = (m['need'] as num?)?.toInt() ?? 80,
+        passed = (m['passed'] ?? false) as bool;
+}
+
+/// One rep in the quiz results (Head of Education)
+class QuizStatus {
+  final String userId;
+  final String fullName;
+  final bool passed;
+  final int? bestPercent; // this semester
+  final int attempts; // this semester
+  final DateTime? lastAt;
+  QuizStatus.fromMap(Map<String, dynamic> m)
+      : userId = m['user_id'] as String,
+        fullName = (m['full_name'] ?? '') as String,
+        passed = (m['quiz_passed'] ?? false) as bool,
+        bestPercent = (m['best_percent'] as num?)?.toInt(),
+        attempts = (m['attempts'] as num?)?.toInt() ?? 0,
+        lastAt = _dtn(m['last_at']);
+}
+
+/// The handbook PDF and the quiz pass mark
+class HandbookInfo {
+  final String? url;
+  final DateTime? updatedAt;
+  final int passPercent;
+  const HandbookInfo({this.url, this.updatedAt, this.passPercent = 80});
+}

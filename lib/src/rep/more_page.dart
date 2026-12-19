@@ -5,6 +5,7 @@ import '../data/repo.dart';
 import '../shared/avatars.dart';
 import '../shared/badges.dart';
 import '../shared/surveys.dart';
+import '../shared/sr_education.dart';
 import '../shared/posts.dart';
 import '../shared/format.dart';
 import '../shared/interactions.dart';
@@ -109,8 +110,9 @@ class MorePage extends StatelessWidget {
             () => _push(context, 'Follow-ups', RepFollowUpsPage(data: data))),
         _item(context, Icons.poll_outlined, Colors.indigo, 'Surveys', 'Ask your classmates – link or QR code',
             () => _push(context, 'Surveys', SurveysPage(me: data.me, councils: data.councils))),
-        _item(context, Icons.menu_book_outlined, Colors.teal, 'Handbook – quick facts', null,
-            () => _push(context, 'Handbook', const HandbookPage())),
+        _item(context, Icons.menu_book_outlined, Colors.teal, 'Handbook & quiz',
+            me.quizPassed ? 'Quiz passed this semester · quick facts' : 'Take this semester\'s quiz · quick facts',
+            () => _push(context, 'Handbook & quiz', HandbookPage(me: data.me, onChanged: onChanged))),
       ]),
       _group(context, 'Community', [
         _item(context, Icons.school_outlined, Colors.green.shade700, 'Tutoring board', 'Students helping students',
@@ -718,27 +720,3 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 }
 
-class HandbookPage extends StatelessWidget {
-  const HandbookPage({super.key});
-  @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: const [
-        _Fact('Pay', '130 SEK per hour, counted as 65 SEK per started half hour, only while you are a union member.'),
-        _Fact('Counts as work', 'Gathering input, class visits, council and SIEC meetings, preparation, '
-            'education-related Teams and email.'),
-        _Fact('Does not count', 'Chats not about education, travel time without active work, '
-            'association meetings not about student influence.'),
-        _Fact('Before meetings', 'Ask students for input 1–2 weeks before. Read the agenda and documents.'),
-        _Fact('After meetings', 'Report back to classmates and log your time right away. Keep your notes.'),
-        _Fact('SIEC', 'First Monday of each month (not January, July or August).'),
-        _Fact('Deadline', 'Submit your time report by the semester deadline. Late reports are paid next semester.'),
-        _Fact('Succession', 'Help recruit a rep for the year group directly below yours.'),
-        _Fact('Quiz', 'Redo the quiz at the start of each semester and score at least 80 %.'),
-      ]);
-}
-
-class _Fact extends StatelessWidget {
-  final String title, body;
-  const _Fact(this.title, this.body);
-  @override
-  Widget build(BuildContext context) => Card(child: ListTile(title: Text(title), subtitle: Text(body)));
-}

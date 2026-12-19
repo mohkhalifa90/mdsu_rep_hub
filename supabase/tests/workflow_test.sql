@@ -120,6 +120,32 @@ exception when others then insert into t values ('5 rep cannot post in SIEC (mod
 insert into t select '5b rep sees IDT channel, not HVV', exists (select 1 from public.channels where name='IDT representatives')
                                                      and not exists (select 1 from public.channels where name='HVV representatives');
 
+-- 5c. SR quiz: no report before the quiz, the answers stay hidden, 80 % passes and sets quiz_passed
+do $$ begin
+  perform public.submit_time_report();
+  insert into t values ('5c report blocked before the quiz', false);
+exception when others then insert into t values ('5c report blocked before the quiz', sqlerrm like 'Pass this semester%'); end $$;
+insert into t select '5d rep cannot read the right answers', (select count(*) from public.quiz_questions) = 0;
+insert into t select '5e rep gets the 26 questions without answers', (select count(*) from public.quiz_for_me()) = 26;
+do $$ begin
+  update public.profiles set quiz_passed = true where id = auth.uid();
+  insert into t values ('5f rep cannot tick the quiz herself', false);
+exception when others then insert into t values ('5f rep cannot tick the quiz herself', true); end $$;
+insert into t select '5g an empty try does not pass', not (public.quiz_submit('{}'::jsonb) ->> 'passed')::boolean
+  and not (select quiz_passed from public.profiles where id = auth.uid());
+reset role;
+create temp table qa as select id, correct from public.quiz_questions;
+grant select on qa to authenticated;
+set role authenticated;
+insert into t select '5h checking an answer says right or wrong',
+  (select bool_and((public.quiz_check(id, correct) ->> 'correct')::boolean) from qa)
+  and not (select (public.quiz_check(id, array[99]) ->> 'correct')::boolean from qa limit 1);
+-- 5 wrong of 26 = 80 % → still passes
+insert into t select '5i 21 of 26 right passes',
+  (public.quiz_submit((select jsonb_object_agg(id::text, case when n <= 21 then to_jsonb(correct) else '[99]'::jsonb end)
+                       from (select id, correct, row_number() over () n from qa) x)) ->> 'percent')::int = 80;
+insert into t select '5i2 passing ticks quiz_passed', (select quiz_passed from public.profiles where id = auth.uid());
+insert into t select '5j attempts are saved', (select count(*) from public.quiz_attempts where user_id = auth.uid()) = 2;
 -- 6. Lina submits → entries locked
 select public.submit_time_report();
 insert into t select '6 report submitted', (select status from public.report_overview) = 'submitted';

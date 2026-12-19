@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../data/models.dart';
 import '../data/repo.dart';
+import '../shared/sr_education.dart';
 import '../shared/format.dart';
 import '../shared/widgets.dart';
 import 'rep_shell.dart';
@@ -30,6 +31,13 @@ class _HoursPageState extends State<HoursPage> {
   }
 
   void _reload() => setState(() => _f = _load());
+
+  bool? _quizOk; // passed here, before the app reloads the profile
+  bool get _quizPassed => _quizOk ?? widget.data.me.quizPassed;
+
+  Future<void> _takeQuiz() async {
+    if (await openQuiz(context) == true && mounted) setState(() => _quizOk = true);
+  }
 
   Future<void> _submit(ReportRow r, int withoutNotes) async {
     final ok = await confirm(
@@ -174,6 +182,9 @@ class _HoursPageState extends State<HoursPage> {
                   if (locked)
                     _note(context, Icons.lock_outline, t.colorScheme.onSurfaceVariant,
                         'Submitted and locked until it is returned or the next semester starts.'),
+                  if (!_quizPassed && !locked)
+                    _note(context, Icons.quiz_outlined, Colors.orange.shade900,
+                        'Pass this semester\'s SR quiz before you can send your report.'),
                   if (!d.me.isMember)
                     _note(context, Icons.error_outline, Colors.red,
                         'You are not a union member, so hours are not paid. Become a member at mdsu.se.'),
@@ -209,11 +220,18 @@ class _HoursPageState extends State<HoursPage> {
             ],
             if (!locked && entries.isNotEmpty && r != null) ...[
               const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () => _submit(r, withoutNotes),
-                icon: const Icon(Icons.send),
-                label: const Padding(padding: EdgeInsets.all(12), child: Text('Submit report to Head of Education')),
-              ),
+              if (_quizPassed)
+                FilledButton.icon(
+                  onPressed: () => _submit(r, withoutNotes),
+                  icon: const Icon(Icons.send),
+                  label: const Padding(padding: EdgeInsets.all(12), child: Text('Submit report to Head of Education')),
+                )
+              else
+                FilledButton.icon(
+                  onPressed: _takeQuiz,
+                  icon: const Icon(Icons.quiz_outlined),
+                  label: const Padding(padding: EdgeInsets.all(12), child: Text('Take the SR quiz to send your report')),
+                ),
               const SizedBox(height: 6),
               Text('Due ${fmtDateY(d.semester!.reportDeadline)}. Late reports are paid at the end of next semester.',
                   textAlign: TextAlign.center, style: t.textTheme.bodySmall),

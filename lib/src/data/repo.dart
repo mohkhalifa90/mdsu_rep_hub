@@ -69,6 +69,67 @@ class Repo {
       .update({'payslip_url': url == null || url.trim().isEmpty ? null : url.trim(), 'payslip_label': label.trim()})
       .eq('id', true);
 
+  // ---------- SR handbook and quiz ----------
+  static Future<HandbookInfo> handbook() async {
+    try {
+      final row = await sb
+          .from('app_settings')
+          .select('handbook_url, handbook_updated_at, quiz_pass_percent')
+          .maybeSingle();
+      final url = (row?['handbook_url'] as String?)?.trim();
+      final at = row?['handbook_updated_at'] as String?;
+      return HandbookInfo(
+        url: url == null || url.isEmpty ? null : url,
+        updatedAt: at == null ? null : DateTime.parse(at).toLocal(),
+        passPercent: (row?['quiz_pass_percent'] as num?)?.toInt() ?? 80,
+      );
+    } catch (_) {
+      return const HandbookInfo();
+    }
+  }
+
+  /// Head of Education: upload a new handbook PDF (the old link keeps working until it is replaced)
+  static Future<void> uploadHandbook(Uint8List bytes) async {
+    final path = 'handbook/SR_Handbook_${DateTime.now().millisecondsSinceEpoch}.pdf';
+    await sb.storage
+        .from('docs')
+        .uploadBinary(path, bytes, fileOptions: const FileOptions(contentType: 'application/pdf'));
+    final url = sb.storage.from('docs').getPublicUrl(path);
+    await sb
+        .from('app_settings')
+        .update({'handbook_url': url, 'handbook_updated_at': DateTime.now().toUtc().toIso8601String()})
+        .eq('id', true);
+  }
+
+  static Future<void> setQuizPassPercent(int percent) =>
+      sb.from('app_settings').update({'quiz_pass_percent': percent}).eq('id', true);
+
+  static Future<List<QuizItem>> quizForMe() async => _list(await sb.rpc('quiz_for_me'), QuizItem.fromMap);
+
+  static Future<QuizCheck> quizCheck(String questionId, List<int> chosen) async => QuizCheck.fromMap(
+      Map<String, dynamic>.from(await sb.rpc('quiz_check', params: {'p_question': questionId, 'p_chosen': chosen}) as Map));
+
+  static Future<QuizResult> quizSubmit(Map<String, List<int>> answers) async =>
+      QuizResult.fromMap(Map<String, dynamic>.from(await sb.rpc('quiz_submit', params: {'p_answers': answers}) as Map));
+
+  static Future<List<QuizQuestion>> quizQuestions() async =>
+      _list(await sb.from('quiz_questions').select().order('position', ascending: true), QuizQuestion.fromMap);
+
+  static Future<void> saveQuizQuestion(QuizQuestion q) async {
+    if (q.id == null) {
+      await sb.from('quiz_questions').insert(q.toMap());
+    } else {
+      await sb.from('quiz_questions').update(q.toMap()).eq('id', q.id!);
+    }
+  }
+
+  static Future<void> setQuizPosition(String id, int position) =>
+      sb.from('quiz_questions').update({'position': position}).eq('id', id);
+
+  static Future<void> deleteQuizQuestion(String id) => sb.from('quiz_questions').delete().eq('id', id);
+
+  static Future<List<QuizStatus>> quizResults() async => _list(await sb.rpc('quiz_results'), QuizStatus.fromMap);
+
   static Future<void> setSignupOpen(bool open) =>
       sb.from('app_settings').update({'signup_open': open}).eq('id', true);
 
