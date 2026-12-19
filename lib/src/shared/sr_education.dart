@@ -535,48 +535,101 @@ class _ResultsAdmin extends StatefulWidget {
 }
 
 class _ResultsAdminState extends State<_ResultsAdmin> {
-  late Future<List<QuizStatus>> _f = Repo.quizResults();
-  bool _onlyMissing = false;
+  late Future<(List<QuizStatus>, HandbookInfo)> _f = _load();
+  String _filter = 'all'; // all | passed | missing | tried
+
+  Future<(List<QuizStatus>, HandbookInfo)> _load() async => (await Repo.quizResults(), await Repo.handbook());
+
+  void _toggle(String f) => setState(() => _filter = _filter == f ? 'all' : f);
 
   @override
-  Widget build(BuildContext context) => Loader<List<QuizStatus>>(
+  Widget build(BuildContext context) => Loader<(List<QuizStatus>, HandbookInfo)>(
         future: _f,
-        onRetry: () => setState(() => _f = Repo.quizResults()),
-        builder: (context, all) {
+        onRetry: () => setState(() => _f = _load()),
+        builder: (context, data) {
+          final (all, h) = data;
           final t = Theme.of(context);
-          final passed = all.where((s) => s.passed).length;
-          final missing = all.length - passed;
-          final tried = all.where((s) => !s.passed && s.attempts > 0).length;
-          final shown = _onlyMissing ? all.where((s) => !s.passed).toList() : all;
+          // passed by the quiz, or ticked by hand under Representatives (no passing try this semester)
+          bool byQuiz(QuizStatus s) => (s.bestPercent ?? -1) >= h.passPercent;
+          final passed = all.where((s) => s.passed).toList();
+          final byHand = passed.where((s) => !byQuiz(s)).length;
+          final missing = all.where((s) => !s.passed).toList();
+          final tried = missing.where((s) => s.attempts > 0).toList();
+          final shown = switch (_filter) {
+            'passed' => passed,
+            'missing' => missing,
+            'tried' => tried,
+            _ => all,
+          };
+          final green = Colors.green.shade700, orange = Colors.orange.shade800;
           return CenteredList(maxWidth: 900, children: [
-            Text('Every active rep takes the quiz once per semester. Passing (80 % or more) is ticked automatically. '
-                'You can still tick it by hand under Representatives.', style: t.textTheme.bodySmall),
-            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(
+                child: Text(
+                    'Every active rep takes the quiz once per semester. ${h.passPercent} % or more is ticked automatically. '
+                    'You can still tick it by hand under Representatives.',
+                    style: t.textTheme.bodySmall),
+              ),
+              IconButton(
+                  tooltip: 'Refresh',
+                  onPressed: () => setState(() => _f = _load()),
+                  icon: const Icon(Icons.refresh)),
+            ]),
+            const SizedBox(height: 8),
             Wrap(spacing: 12, runSpacing: 12, children: [
               Kpi(
                   icon: Icons.verified,
-                  color: Colors.green.shade700,
+                  color: green,
                   label: 'Passed',
-                  value: '$passed',
-                  sub: all.isEmpty ? 'no reps' : '${(passed * 100 / all.length).round()} % of ${all.length} reps'),
+                  value: '${passed.length}',
+                  sub: all.isEmpty
+                      ? 'no active reps'
+                      : '${(passed.length * 100 / all.length).round()} % of ${all.length}'
+                          '${byHand > 0 ? ' · $byHand by hand' : ''}',
+                  selected: _filter == 'passed',
+                  onTap: () => _toggle('passed')),
               Kpi(
                   icon: Icons.hourglass_empty,
-                  color: Colors.orange.shade800,
+                  color: orange,
                   label: 'Not passed yet',
-                  value: '$missing',
+                  value: '${missing.length}',
                   sub: 'cannot send a time report',
-                  selected: _onlyMissing,
-                  onTap: () => setState(() => _onlyMissing = !_onlyMissing)),
+                  selected: _filter == 'missing',
+                  onTap: () => _toggle('missing')),
               Kpi(
                   icon: Icons.replay,
                   color: Colors.blueGrey,
                   label: 'Tried, not passed',
-                  value: '$tried',
-                  sub: 'may need help'),
+                  value: '${tried.length}',
+                  sub: 'may need help',
+                  selected: _filter == 'tried',
+                  onTap: () => _toggle('tried')),
             ]),
+            if (_filter != 'all')
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(children: [
+                  Text(
+                      switch (_filter) {
+                        'passed' => 'Showing reps who passed',
+                        'missing' => 'Showing reps who have not passed yet',
+                        _ => 'Showing reps who tried but did not pass',
+                      },
+                      style: t.textTheme.labelLarge),
+                  const SizedBox(width: 8),
+                  TextButton(onPressed: () => setState(() => _filter = 'all'), child: const Text('Show all')),
+                ]),
+              ),
             const SizedBox(height: 12),
             if (shown.isEmpty)
-              const EmptyState('Everyone has passed 🎉', icon: Icons.verified)
+              EmptyState(
+                  switch (_filter) {
+                    'passed' => 'Nobody has passed yet this semester.',
+                    'tried' => 'Nobody has tried without passing.',
+                    'missing' => 'Everyone has passed 🎉',
+                    _ => 'No active reps yet.',
+                  },
+                  icon: _filter == 'missing' ? Icons.verified : Icons.people_outline)
             else
               Card(
                 child: Column(children: [
@@ -584,15 +637,21 @@ class _ResultsAdminState extends State<_ResultsAdmin> {
                     if (i > 0) const Divider(height: 1),
                     ListTile(
                       leading: Icon(s.passed ? Icons.verified : Icons.hourglass_empty,
-                          color: s.passed ? Colors.green.shade700 : Colors.orange.shade800),
+                          color: s.passed ? green : orange),
                       title: Text(s.fullName.isEmpty ? '(no name)' : s.fullName),
                       subtitle: Text([
-                        if (s.attempts == 0) 'Not tried this semester' else '${s.attempts} tr${s.attempts == 1 ? 'y' : 'ies'}',
+                        if (s.passed && !byQuiz(s))
+                          'Ticked by hand'
+                        else if (s.attempts == 0)
+                          'Not tried this semester'
+                        else
+                          '${s.attempts} tr${s.attempts == 1 ? 'y' : 'ies'} this semester',
                         if (s.bestPercent != null) 'best ${s.bestPercent} %',
                         if (s.lastAt != null) 'last ${fmtDateY(s.lastAt!)}',
                       ].join(' · ')),
-                      trailing: StatusChip(s.passed ? 'Passed' : 'Not yet',
-                          s.passed ? Colors.green.shade700 : Colors.orange.shade800),
+                      trailing: StatusChip(
+                          s.passed ? (byQuiz(s) ? 'Passed' : 'Passed (by hand)') : (s.attempts > 0 ? 'Tried' : 'Not yet'),
+                          s.passed ? green : (s.attempts > 0 ? Colors.blueGrey : orange)),
                     ),
                   ],
                 ]),
