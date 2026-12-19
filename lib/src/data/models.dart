@@ -646,7 +646,8 @@ class QuizQuestion {
   final List<String> options;
   final List<int> correct; // indexes into options
   final String explanation;
-  final int? handbookPage;
+  final int? handbookPage; // old: a page number; new questions use handbookSection
+  final String? handbookSection; // e.g. "11.1" – the page comes from the sections table
   final bool needsCheck;
   const QuizQuestion({
     this.id,
@@ -657,6 +658,7 @@ class QuizQuestion {
     required this.correct,
     this.explanation = '',
     this.handbookPage,
+    this.handbookSection,
     this.needsCheck = false,
   });
   QuizQuestion.fromMap(Map<String, dynamic> m)
@@ -668,6 +670,7 @@ class QuizQuestion {
         correct = ((m['correct'] as List?) ?? const []).map((e) => (e as num).toInt()).toList(),
         explanation = (m['explanation'] ?? '') as String,
         handbookPage = (m['handbook_page'] as num?)?.toInt(),
+        handbookSection = m['handbook_section'] as String?,
         needsCheck = (m['needs_check'] ?? false) as bool;
   Map<String, dynamic> toMap() => {
         'position': position,
@@ -677,6 +680,7 @@ class QuizQuestion {
         'correct': correct,
         'explanation': explanation.trim(),
         'handbook_page': handbookPage,
+        'handbook_section': handbookSection,
         'needs_check': needsCheck,
       };
 }
@@ -687,12 +691,14 @@ class QuizItem {
   final String text;
   final bool multi;
   final List<String> options;
-  final int? handbookPage;
+  final String? handbookSection;
+  final int? handbookPage; // where the section starts
   QuizItem.fromMap(Map<String, dynamic> m)
       : id = m['id'] as String,
         text = m['text'] as String,
         multi = (m['multi'] ?? false) as bool,
         options = ((m['options'] as List?) ?? const []).map((e) => '$e').toList(),
+        handbookSection = m['handbook_section'] as String?,
         handbookPage = (m['handbook_page'] as num?)?.toInt();
 }
 
@@ -701,11 +707,13 @@ class QuizCheck {
   final bool correct;
   final List<int> answer;
   final String explanation;
+  final String? section;
   final int? page;
   QuizCheck.fromMap(Map<String, dynamic> m)
       : correct = (m['correct'] ?? false) as bool,
         answer = ((m['answer'] as List?) ?? const []).map((e) => (e as num).toInt()).toList(),
         explanation = (m['explanation'] ?? '') as String,
+        section = m['section'] as String?,
         page = (m['page'] as num?)?.toInt();
 }
 
@@ -738,10 +746,66 @@ class QuizStatus {
         lastAt = _dtn(m['last_at']);
 }
 
-/// The handbook PDF and the quiz pass mark
+/// A section of the handbook and the PDF page where it starts
+class HandbookSection {
+  final String section; // "11.1"
+  final String title;
+  final int page;
+  const HandbookSection(this.section, this.title, this.page);
+  HandbookSection.fromMap(Map<String, dynamic> m)
+      : section = '${m['section'] ?? ''}',
+        title = (m['title'] ?? '') as String,
+        page = (m['page'] as num?)?.toInt() ?? 1;
+  Map<String, dynamic> toMap() => {'section': section.trim(), 'title': title.trim(), 'page': page};
+}
+
+/// The handbook PDF, its sections and the quiz pass mark
 class HandbookInfo {
   final String? url;
   final DateTime? updatedAt;
   final int passPercent;
-  const HandbookInfo({this.url, this.updatedAt, this.passPercent = 80});
+  final List<HandbookSection> sections;
+  final DateTime? pagesCheckedAt;
+  const HandbookInfo(
+      {this.url, this.updatedAt, this.passPercent = 80, this.sections = const [], this.pagesCheckedAt});
+
+  /// A new PDF was uploaded after the page numbers were last checked
+  bool get pagesNeedCheck =>
+      url != null && updatedAt != null && (pagesCheckedAt == null || pagesCheckedAt!.isBefore(updatedAt!));
+
+  /// Page where a section starts; "11.4" falls back to "11"
+  int? pageFor(String? section) {
+    var s = (section ?? '').trim();
+    while (s.isNotEmpty) {
+      for (final x in sections) {
+        if (x.section == s) return x.page;
+      }
+      final dot = s.lastIndexOf('.');
+      if (dot < 0) break;
+      s = s.substring(0, dot);
+    }
+    return null;
+  }
+
+  String? titleFor(String? section) {
+    for (final x in sections) {
+      if (x.section == section) return x.title;
+    }
+    return null;
+  }
+}
+
+/// One try of the quiz
+class QuizAttempt {
+  final int score, total, percent;
+  final bool passed;
+  final DateTime createdAt;
+  final String? semesterName;
+  QuizAttempt.fromMap(Map<String, dynamic> m)
+      : score = (m['score'] as num).toInt(),
+        total = (m['total'] as num).toInt(),
+        percent = (m['percent'] as num).toInt(),
+        passed = (m['passed'] ?? false) as bool,
+        createdAt = _dt(m['created_at']),
+        semesterName = (m['semesters'] as Map?)?['name'] as String?;
 }

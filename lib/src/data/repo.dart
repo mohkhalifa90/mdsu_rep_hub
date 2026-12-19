@@ -74,14 +74,20 @@ class Repo {
     try {
       final row = await sb
           .from('app_settings')
-          .select('handbook_url, handbook_updated_at, quiz_pass_percent')
+          .select('handbook_url, handbook_updated_at, quiz_pass_percent, handbook_sections, handbook_pages_checked_at')
           .maybeSingle();
       final url = (row?['handbook_url'] as String?)?.trim();
       final at = row?['handbook_updated_at'] as String?;
+      final checked = row?['handbook_pages_checked_at'] as String?;
       return HandbookInfo(
         url: url == null || url.isEmpty ? null : url,
         updatedAt: at == null ? null : DateTime.parse(at).toLocal(),
         passPercent: (row?['quiz_pass_percent'] as num?)?.toInt() ?? 80,
+        sections: [
+          for (final e in (row?['handbook_sections'] as List?) ?? const [])
+            HandbookSection.fromMap(Map<String, dynamic>.from(e as Map))
+        ],
+        pagesCheckedAt: checked == null ? null : DateTime.parse(checked).toLocal(),
       );
     } catch (_) {
       return const HandbookInfo();
@@ -100,6 +106,20 @@ class Repo {
         .update({'handbook_url': url, 'handbook_updated_at': DateTime.now().toUtc().toIso8601String()})
         .eq('id', true);
   }
+
+  /// Save the sections → pages table (also marks the pages as checked for the current PDF)
+  static Future<void> saveHandbookSections(List<HandbookSection> sections) => sb.from('app_settings').update({
+        'handbook_sections': sections.map((s) => s.toMap()).toList(),
+        'handbook_pages_checked_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', true);
+
+  static Future<List<QuizAttempt>> quizAttempts(String userId) async => _list(
+      await sb
+          .from('quiz_attempts')
+          .select('score, total, percent, passed, created_at, semesters(name)')
+          .eq('user_id', userId)
+          .order('created_at', ascending: false),
+      QuizAttempt.fromMap);
 
   static Future<void> setQuizPassPercent(int percent) =>
       sb.from('app_settings').update({'quiz_pass_percent': percent}).eq('id', true);

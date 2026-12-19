@@ -145,6 +145,9 @@ insert into t select '5i 21 of 26 right passes',
   (public.quiz_submit((select jsonb_object_agg(id::text, case when n <= 21 then to_jsonb(correct) else '[99]'::jsonb end)
                        from (select id, correct, row_number() over () n from qa) x)) ->> 'percent')::int = 80;
 insert into t select '5i2 passing ticks quiz_passed', (select quiz_passed from public.profiles where id = auth.uid());
+insert into t select '5k a question points to a section, the page comes from the sections table',
+  (select bool_and(handbook_section is not null and handbook_page = case handbook_section when '11.1' then 13 else handbook_page end)
+   from public.quiz_for_me()) and public.handbook_page_for('11.4') = 13 and public.handbook_page_for('99') is null;
 insert into t select '5j attempts are saved', (select count(*) from public.quiz_attempts where user_id = auth.uid()) = 2;
 -- 6. Lina submits → entries locked
 select public.submit_time_report();

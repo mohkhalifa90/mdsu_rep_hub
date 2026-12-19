@@ -26,45 +26,46 @@ Future<void> openHandbook(BuildContext context, {int? page}) async {
   await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
 }
 
-Widget _handbookLink(BuildContext context, int? page, {String label = 'Read in the handbook'}) => TextButton.icon(
+Widget _handbookLink(BuildContext context, int? page, {String? section, String label = 'Read in the handbook'}) =>
+    TextButton.icon(
       onPressed: () => openHandbook(context, page: page),
       icon: const Icon(Icons.menu_book_outlined, size: 18),
-      label: Text(page == null ? label : '$label · p. $page'),
+      label: Text(section != null ? '$label · section $section' : (page == null ? label : '$label · p. $page')),
     );
 
 // ---------------------------------------------------------------- rep: handbook & quiz
 class _Fact {
   final IconData icon;
   final String title, body;
-  final int page; // page in the PDF file
-  const _Fact(this.icon, this.title, this.body, this.page);
+  final String section; // handbook section – the page comes from the sections table
+  const _Fact(this.icon, this.title, this.body, this.section);
 }
 
 const _facts = [
   _Fact(Icons.payments_outlined, 'Pay',
-      '130 SEK per hour, counted as 65 SEK per started half hour – only while you are a union member.', 13),
+      '130 SEK per hour, counted as 65 SEK per started half hour – only while you are a union member.', '11'),
   _Fact(Icons.task_alt, 'Counts as work',
-      'Gathering input, class visits, council and SIEC meetings, preparation, education-related Teams and email.', 13),
+      'Gathering input, class visits, council and SIEC meetings, preparation, education-related Teams and email.', '11.1'),
   _Fact(Icons.block, 'Does not count',
       'Chats not about education, travel time without active work, association meetings not about student influence.',
-      13),
+      '11.2'),
   _Fact(Icons.description_outlined, 'Send with your report',
-      'Your meeting notes or other material that shows the work you did.', 13),
+      'Your meeting notes or other material that shows the work you did.', '11'),
   _Fact(Icons.event_note_outlined, 'Before meetings',
-      'Ask students for input. Read the agenda and documents. Answer the invite even if you cannot come.', 11),
+      'Ask students for input. Read the agenda and documents. Answer the invite even if you cannot come.', '9.1'),
   _Fact(Icons.edit_note, 'After meetings',
-      'Go through your notes, read the protocol, report back to your classmates and log your time.', 12),
+      'Go through your notes, read the protocol, report back to your classmates and log your time.', '9.3'),
   _Fact(Icons.groups_outlined, 'SIEC', 'First Monday of each month (not January, July or August). Fill in the form before.',
-      11),
+      '8'),
   _Fact(Icons.schedule_send_outlined, 'Deadline',
-      'Send your time report by the semester deadline. Late reports are paid at the end of next semester.', 9),
+      'Send your time report by the semester deadline. Late reports are paid at the end of next semester.', '5.2'),
   _Fact(Icons.support_agent_outlined, 'Who to contact',
       'Head of Education: utbildning@mdsu.se · Student ombud: studentombud@mdsu.se · Study environment: studiemiljo@mdsu.se',
-      16),
+      '14'),
   _Fact(Icons.logout, 'Leaving the position',
-      'Email utbildning@mdsu.se with your reason and the date. Ask for your certificate there too.', 16),
+      'Email utbildning@mdsu.se with your reason and the date. Ask for your certificate there too.', '13'),
   _Fact(Icons.quiz_outlined, 'Quiz',
-      'Take the quiz at the start of each semester and score at least 80 %. You can try as many times as you need.', 17),
+      'Take the quiz at the start of each semester and score at least 80 %. You can try as many times as you need.', '15'),
 ];
 
 /// More → Handbook & quiz
@@ -174,7 +175,9 @@ class _HandbookPageState extends State<HandbookPage> {
                   ),
                 ]),
                 if (h.url != null)
-                  Align(alignment: Alignment.centerRight, child: _handbookLink(context, f.page, label: 'Read more')),
+                  Align(
+                      alignment: Alignment.centerRight,
+                      child: _handbookLink(context, h.pageFor(f.section), section: f.section, label: 'Read more')),
                 if (h.url == null) const SizedBox(height: 8),
               ]),
             ),
@@ -421,7 +424,9 @@ class _QuizPageState extends State<QuizPage> {
                   Text(c.explanation),
                 ],
                 if (h.url != null)
-                  Align(alignment: Alignment.centerRight, child: _handbookLink(context, c.page ?? q.handbookPage)),
+                  Align(
+                      alignment: Alignment.centerRight,
+                      child: _handbookLink(context, c.page ?? q.handbookPage, section: c.section ?? q.handbookSection)),
                 if (h.url == null) const SizedBox(height: 10),
               ]),
             ),
@@ -639,13 +644,12 @@ class _ResultsAdminState extends State<_ResultsAdmin> {
                       leading: Icon(s.passed ? Icons.verified : Icons.hourglass_empty,
                           color: s.passed ? green : orange),
                       title: Text(s.fullName.isEmpty ? '(no name)' : s.fullName),
+                      onTap: () => _showAttempts(context, s, h.passPercent),
                       subtitle: Text([
-                        if (s.passed && !byQuiz(s))
-                          'Ticked by hand'
-                        else if (s.attempts == 0)
-                          'Not tried this semester'
-                        else
-                          '${s.attempts} tr${s.attempts == 1 ? 'y' : 'ies'} this semester',
+                        if (s.passed && !byQuiz(s)) 'Ticked by hand',
+                        s.attempts == 0
+                            ? 'not tried this semester'
+                            : '${s.attempts} tr${s.attempts == 1 ? 'y' : 'ies'} this semester',
                         if (s.bestPercent != null) 'best ${s.bestPercent} %',
                         if (s.lastAt != null) 'last ${fmtDateY(s.lastAt!)}',
                       ].join(' · ')),
@@ -662,6 +666,71 @@ class _ResultsAdminState extends State<_ResultsAdmin> {
       );
 }
 
+/// Every try of one rep, newest first
+Future<void> _showAttempts(BuildContext context, QuizStatus s, int need) => showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final t = Theme.of(ctx);
+        return AlertDialog(
+          title: Text(s.fullName.isEmpty ? 'Quiz tries' : s.fullName),
+          content: SizedBox(
+            width: 460,
+            child: FutureBuilder<List<QuizAttempt>>(
+              future: Repo.quizAttempts(s.userId),
+              builder: (context, snap) {
+                if (snap.hasError) return Text(errorText(snap.error!));
+                if (!snap.hasData) {
+                  return const SizedBox(height: 80, child: Center(child: CircularProgressIndicator()));
+                }
+                final list = snap.data!;
+                if (list.isEmpty) {
+                  return Text(s.passed
+                      ? 'No tries in the app – the quiz was ticked by hand.'
+                      : 'Has not taken the quiz in the app yet.');
+                }
+                return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${list.length} tr${list.length == 1 ? 'y' : 'ies'} in total · pass mark $need %',
+                      style: t.textTheme.bodySmall),
+                  const SizedBox(height: 8),
+                  Flexible(
+                    child: ListView(shrinkWrap: true, children: [
+                      for (final (i, a) in list.indexed)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: (a.passed ? Colors.green.shade700 : Colors.orange.shade800)
+                                .withValues(alpha: 0.15),
+                            child: Text('${list.length - i}', style: t.textTheme.labelMedium),
+                          ),
+                          title: Row(children: [
+                            Text('${a.percent} %', style: const TextStyle(fontWeight: FontWeight.w700)),
+                            const SizedBox(width: 8),
+                            Text('${a.score} of ${a.total} right', style: t.textTheme.bodySmall),
+                            const SizedBox(width: 8),
+                            // better or worse than the try before
+                            if (i < list.length - 1 && a.percent != list[i + 1].percent)
+                              Icon(a.percent > list[i + 1].percent ? Icons.trending_up : Icons.trending_down,
+                                  size: 18,
+                                  color: a.percent > list[i + 1].percent ? Colors.green.shade700 : Colors.red.shade700),
+                          ]),
+                          subtitle: Text(
+                              '${fmtDateTime(a.createdAt)}${a.semesterName == null ? '' : ' · ${a.semesterName}'}'),
+                          trailing: StatusChip(a.passed ? 'Passed' : 'Not passed',
+                              a.passed ? Colors.green.shade700 : Colors.orange.shade800),
+                        ),
+                    ]),
+                  ),
+                ]);
+              },
+            ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+        );
+      },
+    );
+
 class _QuestionsAdmin extends StatefulWidget {
   const _QuestionsAdmin();
   @override
@@ -669,13 +738,20 @@ class _QuestionsAdmin extends StatefulWidget {
 }
 
 class _QuestionsAdminState extends State<_QuestionsAdmin> {
-  late Future<List<QuizQuestion>> _f = Repo.quizQuestions();
+  late Future<(List<QuizQuestion>, HandbookInfo)> _f = _load();
+  HandbookInfo _h = const HandbookInfo();
 
-  void _reload() => setState(() => _f = Repo.quizQuestions());
+  Future<(List<QuizQuestion>, HandbookInfo)> _load() async {
+    final r = (await Repo.quizQuestions(), await Repo.handbook());
+    _h = r.$2;
+    return r;
+  }
+
+  void _reload() => setState(() => _f = _load());
 
   Future<void> _edit(QuizQuestion? q, int nextPosition) async {
     final saved = await showDialog<QuizQuestion>(
-        context: context, builder: (_) => _QuestionEditor(question: q, position: nextPosition));
+        context: context, builder: (_) => _QuestionEditor(question: q, position: nextPosition, handbook: _h));
     if (saved == null || !mounted) return;
     if (await runAction(context, () => Repo.saveQuizQuestion(saved), success: 'Saved')) _reload();
   }
@@ -694,10 +770,11 @@ class _QuestionsAdminState extends State<_QuestionsAdmin> {
   }
 
   @override
-  Widget build(BuildContext context) => Loader<List<QuizQuestion>>(
+  Widget build(BuildContext context) => Loader<(List<QuizQuestion>, HandbookInfo)>(
         future: _f,
         onRetry: _reload,
-        builder: (context, qs) {
+        builder: (context, data) {
+          final (qs, h) = data;
           final t = Theme.of(context);
           final toCheck = qs.where((q) => q.needsCheck).length;
           return Stack(children: [
@@ -728,7 +805,13 @@ class _QuestionsAdminState extends State<_QuestionsAdmin> {
                           const SizedBox(height: 4),
                           Wrap(spacing: 6, runSpacing: 4, children: [
                             StatusChip(q.multi ? 'Several answers' : 'One answer', Colors.blueGrey),
-                            if (q.handbookPage != null) StatusChip('Handbook p. ${q.handbookPage}', Colors.teal),
+                            if (q.handbookSection != null)
+                              StatusChip(
+                                  'Section ${q.handbookSection}'
+                                  '${h.pageFor(q.handbookSection) == null ? ' · not in the sections table' : ' · p. ${h.pageFor(q.handbookSection)}'}',
+                                  h.pageFor(q.handbookSection) == null ? Colors.red.shade700 : Colors.teal)
+                            else if (q.handbookPage != null)
+                              StatusChip('Handbook p. ${q.handbookPage}', Colors.teal),
                             if (q.needsCheck) StatusChip('Check', Colors.amber.shade900),
                           ]),
                           const SizedBox(height: 6),
@@ -793,7 +876,8 @@ class _QuestionsAdminState extends State<_QuestionsAdmin> {
 class _QuestionEditor extends StatefulWidget {
   final QuizQuestion? question;
   final int position;
-  const _QuestionEditor({this.question, required this.position});
+  final HandbookInfo handbook;
+  const _QuestionEditor({this.question, required this.position, required this.handbook});
   @override
   State<_QuestionEditor> createState() => _QuestionEditorState();
 }
@@ -801,7 +885,7 @@ class _QuestionEditor extends StatefulWidget {
 class _QuestionEditorState extends State<_QuestionEditor> {
   late final _text = TextEditingController(text: widget.question?.text ?? '');
   late final _explanation = TextEditingController(text: widget.question?.explanation ?? '');
-  late final _page = TextEditingController(text: widget.question?.handbookPage?.toString() ?? '');
+  late final _section = TextEditingController(text: widget.question?.handbookSection ?? '');
   late bool _multi = widget.question?.multi ?? false;
   late final List<TextEditingController> _options = [
     for (final o in widget.question?.options ?? const ['', '']) TextEditingController(text: o)
@@ -810,7 +894,7 @@ class _QuestionEditorState extends State<_QuestionEditor> {
 
   @override
   void dispose() {
-    for (final c in [_text, _explanation, _page, ..._options]) {
+    for (final c in [_text, _explanation, _section, ..._options]) {
       c.dispose();
     }
     super.dispose();
@@ -823,8 +907,8 @@ class _QuestionEditorState extends State<_QuestionEditor> {
     if (_options.any((o) => o.text.trim().isEmpty)) return 'Fill in or remove empty answers';
     if (_correct.isEmpty) return 'Tick the right answer';
     if (!_multi && _correct.length != 1) return 'One-answer question: tick exactly one';
-    final p = _page.text.trim();
-    if (p.isNotEmpty && (int.tryParse(p) == null || int.parse(p) < 1)) return 'Page must be a number';
+    final sec = _section.text.trim();
+    if (sec.isNotEmpty && !RegExp(r'^[0-9]+(\.[0-9]+)*$').hasMatch(sec)) return 'Section like 11 or 11.1';
     return null;
   }
 
@@ -911,16 +995,35 @@ class _QuestionEditorState extends State<_QuestionEditor> {
                   labelText: 'Explanation (shown after answering)', alignLabelWithHint: true),
             ),
             const SizedBox(height: 8),
-            SizedBox(
-              width: 220,
-              child: TextField(
-                controller: _page,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                    labelText: 'Handbook page', helperText: 'Page in the PDF (the cover is 1)'),
-                onChanged: (_) => setState(() {}),
-              ),
-            ),
+            Builder(builder: (context) {
+              final sec = _section.text.trim();
+              final page = widget.handbook.pageFor(sec);
+              final title = widget.handbook.titleFor(sec);
+              return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SizedBox(
+                  width: 160,
+                  child: TextField(
+                    controller: _section,
+                    decoration: const InputDecoration(labelText: 'Handbook section', hintText: '11.1'),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 18),
+                    child: Text(
+                      sec.isEmpty
+                          ? 'The section where the answer is. Reps get a button that opens the handbook there.'
+                          : page == null
+                              ? 'Not in the sections table – add it under Handbook, or the link opens the start of the PDF.'
+                              : '${title ?? 'Section $sec'} – opens page $page',
+                      style: t.textTheme.bodySmall?.copyWith(color: page == null && sec.isNotEmpty ? Colors.red.shade700 : null),
+                    ),
+                  ),
+                ),
+              ]);
+            }),
             if (widget.question?.needsCheck ?? false)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
@@ -950,7 +1053,8 @@ class _QuestionEditorState extends State<_QuestionEditor> {
                     options: _options.map((c) => c.text).toList(),
                     correct: _correct.toList()..sort(),
                     explanation: _explanation.text,
-                    handbookPage: int.tryParse(_page.text.trim()),
+                    handbookPage: _section.text.trim().isEmpty ? widget.question?.handbookPage : null,
+                    handbookSection: _section.text.trim().isEmpty ? null : _section.text.trim(),
                     needsCheck: false,
                   )),
           child: const Text('Save'),
@@ -966,14 +1070,58 @@ class _HandbookAdmin extends StatefulWidget {
   State<_HandbookAdmin> createState() => _HandbookAdminState();
 }
 
+class _Row {
+  final TextEditingController section, title, page;
+  _Row(HandbookSection s)
+      : section = TextEditingController(text: s.section),
+        title = TextEditingController(text: s.title),
+        page = TextEditingController(text: '${s.page}');
+  void dispose() {
+    section.dispose();
+    title.dispose();
+    page.dispose();
+  }
+}
+
 class _HandbookAdminState extends State<_HandbookAdmin> {
   late Future<HandbookInfo> _f = Repo.handbook();
   final _pass = TextEditingController();
+  List<_Row>? _rows;
 
   @override
   void dispose() {
     _pass.dispose();
+    for (final r in _rows ?? const <_Row>[]) {
+      r.dispose();
+    }
     super.dispose();
+  }
+
+  String? _rowsProblem() {
+    final seen = <String>{};
+    for (final r in _rows!) {
+      final sec = r.section.text.trim();
+      if (!RegExp(r'^[0-9]+(\.[0-9]+)*$').hasMatch(sec)) return 'Each section needs a number like 11 or 11.1';
+      if (!seen.add(sec)) return 'Section $sec is in the table twice';
+      final pg = int.tryParse(r.page.text.trim());
+      if (pg == null || pg < 1) return 'Section $sec needs a page number';
+    }
+    return null;
+  }
+
+  Future<void> _saveSections() async {
+    final problem = _rowsProblem();
+    if (problem != null) {
+      showSnack(context, problem);
+      return;
+    }
+    final list = [
+      for (final r in _rows!) HandbookSection(r.section.text.trim(), r.title.text.trim(), int.parse(r.page.text.trim()))
+    ];
+    if (await runAction(context, () => Repo.saveHandbookSections(list),
+        success: 'Saved – all questions and quick facts now open the right pages')) {
+      setState(() => _f = Repo.handbook());
+    }
   }
 
   Future<void> _upload() async {
@@ -991,7 +1139,18 @@ class _HandbookAdminState extends State<_HandbookAdmin> {
         builder: (context, h) {
           final t = Theme.of(context);
           if (_pass.text.isEmpty) _pass.text = '${h.passPercent}';
+          _rows ??= [for (final x in h.sections) _Row(x)];
           return CenteredList(maxWidth: 760, children: [
+            if (h.pagesNeedCheck)
+              Card(
+                color: Color.alphaBlend(softBg(context, Colors.amber), t.cardColor),
+                child: ListTile(
+                  leading: Icon(Icons.find_in_page_outlined, color: Colors.amber.shade900),
+                  title: const Text('New handbook uploaded – check the page numbers'),
+                  subtitle: const Text('Open the new PDF and check on which page each section starts '
+                      '(table below). Fix what moved and press Save – every question and quick fact follows.'),
+                ),
+              ),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -1027,12 +1186,76 @@ class _HandbookAdminState extends State<_HandbookAdmin> {
                   const SizedBox(height: 10),
                   Text(
                       'Reps open it from More → Handbook & quiz, from the quick facts and from the quiz explanations. '
-                      'The quick facts and questions point to page numbers – if a new version moves pages, '
-                      'update the page numbers of the questions.',
+                      'Questions and quick facts point to a section; the table below says on which page each section starts.',
                       style: t.textTheme.bodySmall),
                 ]),
               ),
             ),
+            SectionTitle('Sections and pages',
+                trailing: FilledButton.icon(
+                    onPressed: _saveSections, icon: const Icon(Icons.save_outlined), label: const Text('Save'))),
+            Text('Page = page in the PDF file (the cover is page 1). A question about 11.4 opens the page of 11 if '
+                '11.4 is not in the table.', style: t.textTheme.bodySmall),
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Column(children: [
+                  Row(children: [
+                    SizedBox(width: 70, child: Text('Section', style: t.textTheme.labelMedium)),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('Title', style: t.textTheme.labelMedium)),
+                    SizedBox(width: 70, child: Text('Page', style: t.textTheme.labelMedium)),
+                    const SizedBox(width: 88),
+                  ]),
+                  for (final (i, r) in _rows!.indexed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(children: [
+                        SizedBox(
+                            width: 70,
+                            child: TextField(
+                                controller: r.section,
+                                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()))),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: TextField(
+                                controller: r.title,
+                                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()))),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                            width: 62,
+                            child: TextField(
+                                controller: r.page,
+                                keyboardType: TextInputType.number,
+                                textAlign: TextAlign.center,
+                                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()))),
+                        IconButton(
+                          tooltip: 'Open this page',
+                          icon: const Icon(Icons.open_in_new, size: 18),
+                          onPressed: h.url == null
+                              ? null
+                              : () => openHandbook(context, page: int.tryParse(r.page.text.trim())),
+                        ),
+                        IconButton(
+                          tooltip: 'Remove',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () => setState(() => _rows!.removeAt(i).dispose()),
+                        ),
+                      ]),
+                    ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => setState(() => _rows!.add(_Row(const HandbookSection('', '', 1)))),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add a section'),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+            const SizedBox(height: 8),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
